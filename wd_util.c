@@ -1880,7 +1880,12 @@ static int check_uadk_config_file(const char *wd_dir, const char *lib_file)
 
 	snprintf(uadk_cnf_path, PATH_MAX, "%s/%s/%s", wd_dir, WD_DRV_LIB_DIR,
 		 WD_DRV_CONF_FILE);
-	fp = fopen(uadk_cnf_path, "r");
+	if (!realpath(uadk_cnf_path, line)) {
+		ret = 0;
+		goto free_buf;
+	}
+
+	fp = fopen(line, "r");
 	if (!fp) {
 		ret = 0;
 		goto free_buf;
@@ -2054,7 +2059,12 @@ static struct drv_lib_list *load_libraries_from_config(const char *config_path,
 		goto free_path;
 	}
 
-	config_file = fopen(config_path, "r");
+	if (!realpath(config_path, lib_path)) {
+		WD_ERR("Failed to resolve config file: %s\n", config_path);
+		goto free_line;
+	}
+
+	config_file = fopen(lib_path, "r");
 	if (!config_file) {
 		WD_ERR("Failed to open config file: %s\n", config_path);
 		goto free_line;
