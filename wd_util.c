@@ -910,11 +910,11 @@ static int wd_parse_section(struct wd_env_config *config, char *section)
 	return 0;
 }
 
-static int get_start_ctx_index(struct wd_env_config *config,
-			       struct wd_env_config_per_numa *config_numa)
+static unsigned int get_start_ctx_index(struct wd_env_config *config,
+					struct wd_env_config_per_numa *config_numa)
 {
 	struct wd_env_config_per_numa *config_cur = config->config_per_numa;
-	int start = 0;
+	unsigned int start = 0;
 
 	for (; config_cur < config_numa; config_cur++)
 		start += config_cur->sync_ctx_num + config_cur->async_ctx_num;
@@ -923,10 +923,11 @@ static int get_start_ctx_index(struct wd_env_config *config,
 }
 
 static void set_ctx_index(struct wd_env_config_per_numa *config_numa,
-			  __u8 mode, int *start)
+			  __u8 mode, unsigned int *start)
 {
 	struct wd_ctx_range **ctx_table = config_numa->ctx_table;
-	int size, i, sum = 0;
+	unsigned int size, sum = 0;
+	int i;
 
 	for (i = 0; i < config_numa->op_type_num; i++)
 		sum += ctx_table[mode][i].size;
@@ -952,7 +953,8 @@ static void set_ctx_index(struct wd_env_config_per_numa *config_numa,
 static void wd_fill_ctx_table(struct wd_env_config *config)
 {
 	struct wd_env_config_per_numa *config_numa;
-	int start, i, j;
+	unsigned int start;
+	int i, j;
 
 	FOREACH_NUMA(i, config, config_numa) {
 		if (!config_numa->ctx_table)
@@ -1128,7 +1130,7 @@ static handle_t request_ctx_on_numa(struct wd_env_config_per_numa *config)
 static int wd_get_wd_ctx(struct wd_env_config_per_numa *config,
 			 struct wd_ctx_config *ctx_config, __u32 start)
 {
-	int ctx_num = config->sync_ctx_num + config->async_ctx_num;
+	__u32 ctx_num = config->sync_ctx_num + config->async_ctx_num;
 	handle_t h_ctx;
 	__u32 i, j;
 	int ret;
@@ -1232,7 +1234,8 @@ static int wd_sched_fill_table(struct wd_env_config_per_numa *config_numa,
 {
 	struct wd_ctx_range **ctx_table;
 	struct sched_params param;
-	int i, ret, ctx_num;
+	__u32 ctx_num;
+	int i, ret;
 
 	if (mode)
 		ctx_num = config_numa->async_ctx_num;
@@ -1923,6 +1926,18 @@ int wd_get_lib_file_path(const char *lib_file, char *lib_path, bool is_dir)
 	path = path_buf + PATH_MAX;
 	strncpy(file_path, file_info.dli_fname, PATH_MAX - 1);
 
+	/*
+	 * dli_fname is not guaranteed to be a canonical path (dladdr
+	 * contract); resolve it before any path is built on top of it.
+	 */
+	if (!realpath(file_path, path)) {
+		WD_ERR("invalid: %s: fail to canonicalize libwd path!\n",
+		       file_path);
+		ret = -WD_EINVAL;
+		goto free_path;
+	}
+	strncpy(file_path, path, PATH_MAX - 1);
+
 	/* Clear the file path's tail file name */
 	len = strlen(file_path) - 1;
 	for (i = len; i >= 0; i--) {
@@ -2054,7 +2069,12 @@ static struct drv_lib_list *load_libraries_from_config(const char *config_path,
 		if (ret < 0)
 			break;
 
-		create_lib_to_list(lib_path, &head);
+		/* resolve symlinks so dlopen only sees a canonical path */
+		if (!realpath(lib_path, line)) {
+			WD_ERR("invalid lib path: %s\n", lib_path);
+			continue;
+		}
+		create_lib_to_list(line, &head);
 	}
 
 	fclose(config_file);
@@ -2134,11 +2154,8 @@ void *wd_dlopen_drv(const char *cust_lib_dir)
 			goto free_path;
 		}
 
-		len = snprintf(lib_dir_path, PATH_MAX, "%s", cust_lib_dir);
-		if (len < 0 || len >= PATH_MAX)
-			goto free_path;
-
-		lib_dir_path[PATH_MAX - 1] = '\0';
+		/* use the canonical form in lib_path directly */
+		lib_dir_path = lib_path;
 	}
 
 	wd_dir = opendir(lib_dir_path);
@@ -2801,7 +2818,7 @@ static int wd_alloc_dev_group(struct wd_init_attrs *attrs,
 	__u32 i, j;
 	int ret;
 
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < ARRAY_SIZE(want); i++) {
 		dparams->ctx_mode = modes[i];
 		for (j = 0; j < want[i]; j++) {
 			ret = wd_alloc_one_ctx(attrs, drv, dparams, ctx_idx);

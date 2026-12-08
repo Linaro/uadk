@@ -189,7 +189,7 @@ static __always_inline unsigned long wd_ffs(unsigned long target_word)
 	return num;
 }
 
-static struct bitmap *create_bitmap(int bits)
+static struct bitmap *create_bitmap(unsigned int bits)
 {
 	struct bitmap *bm;
 
@@ -434,8 +434,8 @@ err_clear_bit:
 /* In this case, multiple blocks are in one mem block */
 static int alloc_mem_multi_in_one(struct mempool *mp, struct blkpool *bp)
 {
-	int mem_splited_num = mp->blk_size / bp->blk_size;
-	int blk_num = bp->depth;
+	unsigned int mem_splited_num = mp->blk_size / bp->blk_size;
+	unsigned int blk_num = bp->depth;
 	int ret = -WD_ENOMEM;
 	int pos = 0;
 
@@ -451,7 +451,7 @@ static int alloc_mem_multi_in_one(struct mempool *mp, struct blkpool *bp)
 
 		mp->free_blk_num--;
 		mp->real_size -= mp->blk_size;
-		blk_num -= mem_splited_num;
+		blk_num -= MIN(blk_num, mem_splited_num);
 		pos = ret;
 	}
 
@@ -471,9 +471,9 @@ err_check_size:
  */
 static int alloc_mem_one_need_multi(struct mempool *mp, struct blkpool *bp)
 {
-	int mem_combined_num = bp->blk_size / mp->blk_size +
-			       (bp->blk_size % mp->blk_size ? 1 : 0);
-	int blk_num = bp->depth;
+	unsigned int mem_combined_num = bp->blk_size / mp->blk_size +
+					(bp->blk_size % mp->blk_size ? 1 : 0);
+	unsigned int blk_num = bp->depth;
 	int ret = -WD_ENOMEM;
 	int pos = 0;
 
@@ -655,8 +655,9 @@ static int get_hugepage_info_per_type(const char *hugepage_path, int path_size, 
 {
 	char path[MAX_ATTR_STR_SIZE];
 	char *name = hp_dir->d_name;
-	unsigned long size;
+	char *endptr = NULL;
 	char *size_pos;
+	long val;
 	int ret;
 
 	size_pos = index(name, '-');
@@ -668,12 +669,12 @@ static int get_hugepage_info_per_type(const char *hugepage_path, int path_size, 
 	size_pos++;
 
 	errno = 0;
-	size = strtol(size_pos, NULL, 10);
-	if (errno) {
+	val = strtol(size_pos, &endptr, 10);
+	if (errno || endptr == size_pos || val < 0) {
 		WD_ERR("failed to resolve size pos to number: %s!\n", size_pos);
-		return -errno;
+		return errno ? -errno : -WD_EINVAL;
 	}
-	cfg->page_size = size << PAGE_SIZE_OFFSET;
+	cfg->page_size = (unsigned long)val << PAGE_SIZE_OFFSET;
 
 	ret = snprintf(path, sizeof(path), "%s/%s/nr_hugepages", hugepage_path,
 		       name);
@@ -865,7 +866,7 @@ static void free_hugepage_mem(struct mempool *mp)
 static int init_mempool(struct mempool *mp)
 {
 	/* size of mp should align to 4KB */
-	int bits = mp->size / mp->blk_size;
+	unsigned int bits = mp->size / mp->blk_size;
 	struct bitmap *bm;
 
 	bm = create_bitmap(bits);

@@ -466,8 +466,8 @@ static void wd_aead_sess_eops_uninit(struct wd_aead_sess *sess)
 	struct wd_ctx_config_internal *config = &wd_aead_setting.config;
 	struct wd_aead_extend_ops *eops;
 	struct wd_alg_driver *drv;
-	int prev_idx;
 	__u32 i, j;
+	bool dup;
 
 	if (!sess->priv)
 		return;
@@ -475,14 +475,14 @@ static void wd_aead_sess_eops_uninit(struct wd_aead_sess *sess)
 	for (i = 0; i < config->ctx_num; i++) {
 		drv = config->ctxs[i].drv;
 		/* check if this is a duplicate driver that was skipped. */
-		prev_idx = -1;
+		dup = false;
 		for (j = 0; j < i; j++) {
 			if (!strcmp(config->ctxs[j].drv->drv_name, drv->drv_name)) {
-				prev_idx = j;
+				dup = true;
 				break;
 			}
 		}
-		if (prev_idx >= 0 || !sess->priv[i] || !drv->extend_ops)
+		if (dup || !sess->priv[i] || !drv->extend_ops)
 			continue;
 
 		eops = drv->extend_ops;
