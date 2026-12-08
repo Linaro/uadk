@@ -38,7 +38,6 @@ struct wd_comp_sess {
 	enum wd_mem_type mm_type;
 	bool strm_ctx_fixed;
 	__u32 strm_sync_ctx_idx;
-
 };
 
 struct wd_comp_setting {
@@ -473,7 +472,6 @@ static int wd_comp_check_sess_params(struct wd_comp_sess_setup *setup)
 
 static int wd_alloc_ctx_buf(struct wd_mm_ops *mm_ops, struct wd_comp_sess *sess)
 {
-
 	sess->ctx_buf = mm_ops->alloc(mm_ops->usr, HW_CTX_SIZE);
 	if (!sess->ctx_buf)
 		return -WD_ENOMEM;

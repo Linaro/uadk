@@ -14,7 +14,10 @@
 #
 # Note:
 # UADK will not load any .so files that are not explicitly listed here.
-# If a non-existent so is specified, it will be skipped, and info user by log.
+# The legacy init APIs require the exact library name on a config line
+# (full match); the init2 APIs only open the library files listed in
+# this config. If a non-existent so is specified, it will be skipped,
+# and info user by log.
 # If uadk.cnf is not present, load the libraries (.so) by default methods.
 
 libhisi_zip.so

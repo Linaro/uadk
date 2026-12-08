@@ -95,7 +95,7 @@ static void fill_join_gather_misc_field(struct wd_join_gather_msg *msg,
 	struct join_gather_ctx *ctx = msg->priv;
 	struct join_gather_col_data *cols_data = &ctx->cols_data;
 
-	sqe->sva_prefetch_en = true;
+	sqe->sva_prefetch_en = 1;
 
 	switch (msg->op_type) {
 	case WD_JOIN_BUILD_HASH:
@@ -104,6 +104,7 @@ static void fill_join_gather_misc_field(struct wd_join_gather_msg *msg,
 		sqe->data_row_num = msg->req.input_row_num;
 		sqe->batch_num = msg->req.join_req.build_batch_index;
 		sqe->init_row_num = msg->req.join_req.batch_row_offset;
+		sqe->break_point_en = sqe->init_row_num ? 1 : 0;
 		sqe->index_num = cols_data->index_num;
 		break;
 	case WD_JOIN_PROBE:
@@ -114,7 +115,7 @@ static void fill_join_gather_misc_field(struct wd_join_gather_msg *msg,
 		sqe->init_row_num = msg->req.join_req.batch_row_offset;
 		sqe->index_num = cols_data->index_num;
 		sqe->key_out_en = msg->key_out_en;
-		sqe->break_point_en = sqe->init_row_num ? true : false;
+		sqe->break_point_en = sqe->init_row_num ? 1 : 0;
 		if (msg->index_type == WD_BATCH_ADDR_INDEX)
 			sqe->index_batch_type = DAE_JOIN_BATCH_ALL_INDEX;
 		else
@@ -505,6 +506,8 @@ static void fill_join_gather_task_done(struct dae_sqe *sqe, struct wd_join_gathe
 			msg->output_done = sqe->output_end;
 		} else if (sqe->task_type_ext == DAE_JOIN_REHASH) {
 			msg->output_done = sqe->output_end;
+		} else {
+			msg->consumed_row_num = sqe->data_row_offset;
 		}
 	}
 }

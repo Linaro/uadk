@@ -7,6 +7,8 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -278,7 +280,6 @@ err_shm_del:
 static void wd_sched_set_param_default(handle_t h_sched_ctx,
 				       void *sched_key, void *sched_param)
 {
-
 }
 
 int wd_init_sched(struct wd_sched *in, struct wd_sched *from)
@@ -759,6 +760,7 @@ static int str_to_bool(const char *s, bool *target)
 static int parse_num_on_numa(const char *s, int *num, int *node)
 {
 	char *sep, *start, *left;
+	long value;
 
 	if (!strlen(s)) {
 		WD_ERR("invalid: input string length is zero!\n");
@@ -775,8 +777,19 @@ static int parse_num_on_numa(const char *s, int *num, int *node)
 		goto out;
 
 	if (is_number(sep) && is_number(left)) {
-		*num = strtol(sep, NULL, 10);
-		*node = strtol(left, NULL, 10);
+		errno = 0;
+		value = strtol(sep, NULL, DECIMAL_NUMBER);
+		if (errno || value > INT_MAX)
+			goto out;
+
+		*num = (int)value;
+
+		errno = 0;
+		value = strtol(left, NULL, DECIMAL_NUMBER);
+		if (errno || value > INT_MAX)
+			goto out;
+
+		*node = (int)value;
 		free(start);
 		return 0;
 	}
@@ -845,7 +858,7 @@ static void wd_free_ctx_table(struct wd_env_config *config)
 }
 
 static int get_and_fill_ctx_num(struct wd_env_config_per_numa *config_numa,
-				const char *p, int ctx_num)
+				const char *p, __u32 ctx_num)
 {
 	struct wd_ctx_range **ctx_table = config_numa->ctx_table;
 	const char *type;
@@ -899,7 +912,7 @@ static int wd_parse_section(struct wd_env_config *config, char *section)
 	if (ret)
 		return ret;
 
-	ret = get_and_fill_ctx_num(config_numa, section, ctx_num);
+	ret = get_and_fill_ctx_num(config_numa, section, (__u32)ctx_num);
 	if (ret) {
 		WD_ERR("invalid: ctx section got wrong ctx type: %s!\n",
 		       section);
@@ -910,11 +923,11 @@ static int wd_parse_section(struct wd_env_config *config, char *section)
 	return 0;
 }
 
-static int get_start_ctx_index(struct wd_env_config *config,
-			       struct wd_env_config_per_numa *config_numa)
+static unsigned int get_start_ctx_index(struct wd_env_config *config,
+					struct wd_env_config_per_numa *config_numa)
 {
 	struct wd_env_config_per_numa *config_cur = config->config_per_numa;
-	int start = 0;
+	unsigned int start = 0;
 
 	for (; config_cur < config_numa; config_cur++)
 		start += config_cur->sync_ctx_num + config_cur->async_ctx_num;
@@ -923,10 +936,11 @@ static int get_start_ctx_index(struct wd_env_config *config,
 }
 
 static void set_ctx_index(struct wd_env_config_per_numa *config_numa,
-			  __u8 mode, int *start)
+			  __u8 mode, unsigned int *start)
 {
 	struct wd_ctx_range **ctx_table = config_numa->ctx_table;
-	int size, i, sum = 0;
+	unsigned int size, sum = 0;
+	int i;
 
 	for (i = 0; i < config_numa->op_type_num; i++)
 		sum += ctx_table[mode][i].size;
@@ -952,7 +966,8 @@ static void set_ctx_index(struct wd_env_config_per_numa *config_numa,
 static void wd_fill_ctx_table(struct wd_env_config *config)
 {
 	struct wd_env_config_per_numa *config_numa;
-	int start, i, j;
+	unsigned int start;
+	int i, j;
 
 	FOREACH_NUMA(i, config, config_numa) {
 		if (!config_numa->ctx_table)
@@ -1128,7 +1143,7 @@ static handle_t request_ctx_on_numa(struct wd_env_config_per_numa *config)
 static int wd_get_wd_ctx(struct wd_env_config_per_numa *config,
 			 struct wd_ctx_config *ctx_config, __u32 start)
 {
-	int ctx_num = config->sync_ctx_num + config->async_ctx_num;
+	__u32 ctx_num = config->sync_ctx_num + config->async_ctx_num;
 	handle_t h_ctx;
 	__u32 i, j;
 	int ret;
@@ -1232,7 +1247,8 @@ static int wd_sched_fill_table(struct wd_env_config_per_numa *config_numa,
 {
 	struct wd_ctx_range **ctx_table;
 	struct sched_params param;
-	int i, ret, ctx_num;
+	__u32 ctx_num;
+	int i, ret;
 
 	if (mode)
 		ctx_num = config_numa->async_ctx_num;
@@ -1448,7 +1464,7 @@ int wd_set_epoll_en(const char *var_name, bool *epoll_en)
 
 	s = secure_getenv(var_name);
 	if (!s || !strlen(s)) {
-		*epoll_en = 0;
+		*epoll_en = false;
 		return 0;
 	}
 
@@ -1850,7 +1866,7 @@ static void dladdr_empty(void)
 
 static int line_check_valid(char *line)
 {
-	line[strcspn(line, "\n")] = 0;
+	line[strcspn(line, "\r\n")] = 0;
 	if (line[0] == '\0' || line[0] == '#')
 		return 0;
 
@@ -1877,7 +1893,12 @@ static int check_uadk_config_file(const char *wd_dir, const char *lib_file)
 
 	snprintf(uadk_cnf_path, PATH_MAX, "%s/%s/%s", wd_dir, WD_DRV_LIB_DIR,
 		 WD_DRV_CONF_FILE);
-	fp = fopen(uadk_cnf_path, "r");
+	if (!realpath(uadk_cnf_path, line)) {
+		ret = 0;
+		goto free_buf;
+	}
+
+	fp = fopen(line, "r");
 	if (!fp) {
 		ret = 0;
 		goto free_buf;
@@ -1887,7 +1908,7 @@ static int check_uadk_config_file(const char *wd_dir, const char *lib_file)
 		if (!line_check_valid(line))
 			continue;
 
-		if (strstr(line, lib_file)) {
+		if (!strcmp(line, lib_file)) {
 			ret = 0;
 			goto close_fp;
 		}
@@ -1922,6 +1943,18 @@ int wd_get_lib_file_path(const char *lib_file, char *lib_path, bool is_dir)
 	file_path = path_buf;
 	path = path_buf + PATH_MAX;
 	strncpy(file_path, file_info.dli_fname, PATH_MAX - 1);
+
+	/*
+	 * dli_fname is not guaranteed to be a canonical path (dladdr
+	 * contract); resolve it before any path is built on top of it.
+	 */
+	if (!realpath(file_path, path)) {
+		WD_ERR("invalid: %s: fail to canonicalize libwd path!\n",
+		       file_path);
+		ret = -WD_EINVAL;
+		goto free_path;
+	}
+	strncpy(file_path, path, PATH_MAX - 1);
 
 	/* Clear the file path's tail file name */
 	len = strlen(file_path) - 1;
@@ -1966,10 +1999,11 @@ free_path:
  */
 static int file_check_valid(const char *lib_file)
 {
-#define MIN_FILE_LEN 6
+#define MIN_FILE_LEN 7
+#define FILE_HEAD_LEN 3
 #define FILE_TAIL_LEN 3
-	const char *dot = strrchr(lib_file, '.');
-	size_t len;
+	size_t len, i;
+	char c;
 
 	/* Check if the filename length is sufficient. */
 	len = strlen(lib_file);
@@ -1977,12 +2011,26 @@ static int file_check_valid(const char *lib_file)
 		return -EINVAL;
 
 	/* Check if it starts with "lib". */
-	if (strncmp(lib_file, "lib", FILE_TAIL_LEN) != 0)
+	if (strncmp(lib_file, "lib", FILE_HEAD_LEN))
 		return -EINVAL;
 
 	/* Check if it ends with ".so". */
-	if (!dot || strcmp(dot, ".so") != 0)
+	if (strcmp(lib_file + len - FILE_TAIL_LEN, ".so"))
 		return -EINVAL;
+
+	/*
+	 * Check that the whole name uses plain ASCII file name characters,
+	 * so junk names (whitespace, control characters) stay silent.
+	 */
+	for (i = 0; i < len; i++) {
+		c = lib_file[i];
+
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')
+			continue;
+
+		return -EINVAL;
+	}
 
 	return 0;
 }
@@ -2039,7 +2087,12 @@ static struct drv_lib_list *load_libraries_from_config(const char *config_path,
 		goto free_path;
 	}
 
-	config_file = fopen(config_path, "r");
+	if (!realpath(config_path, lib_path)) {
+		WD_ERR("Failed to resolve config file: %s\n", config_path);
+		goto free_line;
+	}
+
+	config_file = fopen(lib_path, "r");
 	if (!config_file) {
 		WD_ERR("Failed to open config file: %s\n", config_path);
 		goto free_line;
@@ -2050,11 +2103,20 @@ static struct drv_lib_list *load_libraries_from_config(const char *config_path,
 		if (!line_check_valid(line))
 			continue;
 
+		/* A config line must be a plain file name, not a path. */
+		if (strchr(line, '/'))
+			continue;
+
 		ret = snprintf(lib_path, PATH_MAX, "%s/%s", lib_dir_path, line);
 		if (ret < 0)
 			break;
 
-		create_lib_to_list(lib_path, &head);
+		/* resolve symlinks so dlopen only sees a canonical path */
+		if (!realpath(lib_path, line)) {
+			WD_ERR("invalid lib path: %s\n", lib_path);
+			continue;
+		}
+		create_lib_to_list(line, &head);
 	}
 
 	fclose(config_file);
@@ -2134,11 +2196,8 @@ void *wd_dlopen_drv(const char *cust_lib_dir)
 			goto free_path;
 		}
 
-		len = snprintf(lib_dir_path, PATH_MAX, "%s", cust_lib_dir);
-		if (len < 0 || len >= PATH_MAX)
-			goto free_path;
-
-		lib_dir_path[PATH_MAX - 1] = '\0';
+		/* use the canonical form in lib_path directly */
+		lib_dir_path = lib_path;
 	}
 
 	wd_dir = opendir(lib_dir_path);
@@ -2233,8 +2292,9 @@ int wd_ctx_bind_drivers(struct wd_ctx_config_internal *config_api,
 	}
 
 	if (!config_in || !config_in->drv_array || !config_in->drv_count) {
-		WD_ERR("invalid: V2 parameters, config_in=%p, drv_array=%p, ctx_num=%u!\n",
-		       config_in, config_in ? config_in->drv_array : NULL,
+		WD_ERR("invalid: V2 parameters, config_in=%s, drv_array=%s, ctx_num=%u!\n",
+		       config_in ? "valid" : "null",
+		       (config_in && config_in->drv_array) ? "valid" : "null",
 		       config_in ? config_in->ctx_num : 0);
 		return -WD_EINVAL;
 	}
@@ -2801,7 +2861,7 @@ static int wd_alloc_dev_group(struct wd_init_attrs *attrs,
 	__u32 i, j;
 	int ret;
 
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < ARRAY_SIZE(want); i++) {
 		dparams->ctx_mode = modes[i];
 		for (j = 0; j < want[i]; j++) {
 			ret = wd_alloc_one_ctx(attrs, drv, dparams, ctx_idx);
@@ -3167,7 +3227,7 @@ static bool wd_check_sva_mode(const char *alg_type)
 	if (!dev_list || !dev_list->dev)
 		return true;
 
-	if (!(dev_list->dev->flags & UACCE_DEV_SVA))
+	if (!((unsigned int)dev_list->dev->flags & UACCE_DEV_SVA))
 		is_sva = false;
 
 	wd_free_list_accels(dev_list);

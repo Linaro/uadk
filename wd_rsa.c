@@ -729,7 +729,7 @@ struct wd_rsa_kg_out *wd_rsa_new_kg_out(handle_t sess)
 {
 	struct wd_rsa_sess *c = (struct wd_rsa_sess *)sess;
 	struct wd_rsa_kg_out *kg_out;
-	int kg_out_size;
+	__u32 kg_out_size;
 	__u32 kz;
 
 	if (!c) {
@@ -744,9 +744,9 @@ struct wd_rsa_kg_out *wd_rsa_new_kg_out(handle_t sess)
 	}
 
 	if (c->setup.is_crt)
-		kg_out_size = (int)CRT_GEN_PARAMS_SZ(c->key_size);
+		kg_out_size = CRT_GEN_PARAMS_SZ(c->key_size);
 	else
-		kg_out_size = (int)GEN_PARAMS_SZ(c->key_size);
+		kg_out_size = GEN_PARAMS_SZ(c->key_size);
 
 	kg_out = c->mm_ops.alloc(c->mm_ops.usr, kg_out_size + sizeof(*kg_out));
 	if (!kg_out) {
@@ -875,7 +875,7 @@ static void init_pkey2(struct wd_rsa_prikey2 *pkey2, __u32 ksz)
 	pkey2->key_size = ksz;
 }
 
-static void init_pkey1(struct wd_rsa_prikey1 *pkey1, int ksz)
+static void init_pkey1(struct wd_rsa_prikey1 *pkey1, __u32 ksz)
 {
 	pkey1->d.data = (char *)pkey1->data;
 	pkey1->n.data = pkey1->d.data + ksz;

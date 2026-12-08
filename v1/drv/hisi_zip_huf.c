@@ -86,6 +86,7 @@ static int check_store_huffman_block(struct bit_reader *br)
 {
 	__u32 pad, bits;
 	unsigned long data;
+	long ret;
 
 	bits = br->total_bits - br->cur_pos;
 
@@ -99,7 +100,10 @@ static int check_store_huffman_block(struct bit_reader *br)
 	br->cur_pos += pad;
 
 	/* check len and nlen */
-	data = read_bits(br, bits);
+	ret = read_bits(br, bits);
+	if (ret < 0)
+		return -WD_EINVAL;
+	data = (unsigned long)ret;
 	if (LEN_NLEN_CHECK(data))
 		return -WD_EINVAL;
 

@@ -483,7 +483,6 @@ handle_t wd_agg_alloc_sess(struct wd_agg_sess_setup *setup)
 		wd_agg_setting.sched.h_sched_ctx,
 		sess->sched_key, &params);
 
-
 	ret = wd_agg_init_sess_priv(sess, setup);
 	if (ret)
 		goto free_key;
@@ -818,6 +817,7 @@ static void fill_request_msg_input(struct wd_agg_msg *msg, struct wd_agg_req *re
 		msg->key_cols_info = sess->key_conf.cols_info;
 		msg->is_count_all = sess->agg_conf.is_count_all;
 		msg->count_all_data_type = sess->agg_conf.count_all_data_type;
+		msg->in_row_count = req->real_in_row_count;
 	} else {
 		msg->pos = WD_AGG_REHASH_INPUT;
 	}

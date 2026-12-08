@@ -73,7 +73,7 @@ static int get_raw_attr(const char *dev_root, const char *attr,
 {
 	char attr_file[PATH_STR_SIZE];
 	char attr_path[PATH_MAX];
-	char *ptrRet = NULL;
+	char *ptr_ret = NULL;
 	int fd, size;
 
 	size = snprintf(attr_file, PATH_STR_SIZE, "%s/%s",
@@ -83,8 +83,8 @@ static int get_raw_attr(const char *dev_root, const char *attr,
 		return -WD_EINVAL;
 	}
 
-	ptrRet = realpath(attr_file, attr_path);
-	if (ptrRet == NULL)
+	ptr_ret = realpath(attr_file, attr_path);
+	if (ptr_ret == NULL)
 		return -WD_ENODEV;
 
 	/*
@@ -511,12 +511,12 @@ dev_path:
 static int get_queue_from_dev(struct wd_queue *q, const struct dev_info *dev)
 {
 	char q_path[PATH_MAX];
-	char *ptrRet = NULL;
+	char *ptr_ret = NULL;
 	struct q_info *qinfo;
 
 	qinfo = q->qinfo;
-	ptrRet = realpath(q->dev_path, q_path);
-	if (ptrRet == NULL)
+	ptr_ret = realpath(q->dev_path, q_path);
+	if (ptr_ret == NULL)
 		return -WD_ENODEV;
 
 	qinfo->fd = open(q_path, O_RDWR | O_CLOEXEC);
