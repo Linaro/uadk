@@ -40,6 +40,9 @@
 
 /* SM2 KDF counter size in bytes (big-endian 32-bit) */
 #define SM2_KDF_CTR_BYTES		4
+/* SM2 XOR batch word: 8-byte batch word on __u64 */
+#define SM2_XOR_WORD_BYTES		8
+#define SM2_XOR_WORD_SHIFT		3
 
 #define CRT_PARAMS_SZ(key_size)		((5 * (key_size)) >> 1)
 #define CRT_GEN_PARAMS_SZ(key_size)	((7 * (key_size)) >> 1)
@@ -2434,11 +2437,28 @@ static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 
 static void sm2_xor(struct wd_dtb *val1, struct wd_dtb *val2)
 {
-	__u32 i;
+	const __u8 *p2 = (const void *)val2->data;
+	__u8 *p1 = (void *)val1->data;
+	__u64 dsize = val1->dsize;
+	__u64 i, nblocks, a, b;
 
-	for (i = 0; i < val1->dsize; ++i)
-		val1->data[i] = (char)((__u8)val1->data[i] ^
-			(__u8)val2->data[i]);
+	/*
+	 * Process SM2_XOR_WORD_BYTES at a time via memcpy to avoid alignment
+	 * issues: dtb->data may not be word-aligned (it points into ecc_in/out
+	 * flexible arrays). memcpy on unsigned long is safe on any alignment
+	 * and lets the compiler emit optimal wide loads/stores.
+	 */
+	nblocks = dsize >> SM2_XOR_WORD_SHIFT;
+	for (i = 0; i < nblocks; i++) {
+		memcpy(&a, p1 + i * SM2_XOR_WORD_BYTES, SM2_XOR_WORD_BYTES);
+		memcpy(&b, p2 + i * SM2_XOR_WORD_BYTES, SM2_XOR_WORD_BYTES);
+		a ^= b;
+		memcpy(p1 + i * SM2_XOR_WORD_BYTES, &a, SM2_XOR_WORD_BYTES);
+	}
+
+	/* Tail: remaining bytes */
+	for (i = nblocks * SM2_XOR_WORD_BYTES; i < dsize; i++)
+		p1[i] ^= p2[i];
 }
 
 static int is_equal(struct wd_dtb *src, struct wd_dtb *dst)
