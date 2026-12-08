@@ -32,11 +32,14 @@
 
 #define MAX_WAIT_CNT			10000000
 #define SM2_KEY_SIZE			32
-#define SM2_PONIT_SIZE			64
+#define SM2_POINT_SIZE			64
 #define MAX_HASH_LENS			BITS_TO_BYTES(521)
 #define HW_PLAINTEXT_BYTES_MAX		BITS_TO_BYTES(4096)
 #define HPRE_CTX_Q_NUM_DEF		1
 #define	MAP_PAIR_NUM_MAX		6
+
+/* SM2 KDF counter size in bytes (big-endian 32-bit) */
+#define SM2_KDF_CTR_BYTES		4
 
 #define CRT_PARAMS_SZ(key_size)		((5 * (key_size)) >> 1)
 #define CRT_GEN_PARAMS_SZ(key_size)	((7 * (key_size)) >> 1)
@@ -2383,13 +2386,15 @@ static void msg_pack(char *dst, __u64 *out_len,
 static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 		   __u64 mt_len, struct wd_hash_mt *hash)
 {
+	/* x2||y2 (64B for SM2) + ctr (4B) fits on stack; avoids per-call malloc */
+	char p_in[SM2_POINT_SIZE + SM2_KDF_CTR_BYTES];
 	char p_out[MAX_HASH_LENS] = {0};
-	__u32 h_bytes, x2y2_len;
+	__u8 ctr[SM2_KDF_CTR_BYTES];
 	char *tmp = out->data;
+	__u32 x2y2_len, h_bytes;
 	__u64 m_len = mt_len;
-	__u64 in_len, lens;
-	char *p_in, *t_out;
-	__u8 ctr[4];
+	__u64 in_len;
+	char *t_out;
 	__u32 i = 1;
 	int ret;
 
@@ -2398,10 +2403,15 @@ static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 		return -WD_EINVAL;
 
 	x2y2_len = x2y2->x.dsize + x2y2->y.dsize;
-	lens = x2y2_len + sizeof(ctr);
-	p_in = malloc(lens);
-	if (unlikely(!p_in))
-		return -WD_ENOMEM;
+	if (unlikely(x2y2_len > sizeof(p_in) - sizeof(ctr)))
+		return -WD_EINVAL;
+
+	/*
+	 * x2||y2 is invariant across KDF iterations; copy once before the
+	 * loop and only update the 4-byte counter each iteration.
+	 */
+	memcpy(p_in, x2y2->x.data, x2y2->x.dsize);
+	memcpy(p_in + x2y2->x.dsize, x2y2->y.data, x2y2->y.dsize);
 
 	/*
 	 * Use big-endian mode to store the value of counter i in ctr,
@@ -2409,13 +2419,12 @@ static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 	 */
 	out->dsize = m_len;
 	while (1) {
-		in_len = 0;
 		ctr[3] = i & 0xFF;
 		ctr[2] = (i >> 8) & 0xFF;
 		ctr[1] = (i >> 16) & 0xFF;
 		ctr[0] = (i >> 24) & 0xFF;
-		msg_pack(p_in, &in_len, x2y2->x.data, x2y2_len);
-		msg_pack(p_in, &in_len, ctr, sizeof(ctr));
+		memcpy(p_in + x2y2_len, ctr, sizeof(ctr));
+		in_len = x2y2_len + sizeof(ctr);
 
 		t_out = m_len >= h_bytes ? tmp : p_out;
 		ret = hash->cb(p_in, in_len, t_out, h_bytes, hash->usr);
@@ -2436,8 +2445,6 @@ static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 
 		i++;
 	}
-
-	free(p_in);
 
 	return ret;
 }
