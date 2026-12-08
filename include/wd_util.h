@@ -463,20 +463,13 @@ static inline void wd_dfx_msg_cnt(struct wd_ctx_config_internal *config,
 				  __u32 numsize, __u32 idx)
 {
 	__u16 sqn;
-	bool ret;
 
-	ret = wd_need_info();
-	if (idx >= numsize || !ret)
-		return;
-
-	if (!config->msg_cnt)
+	if (idx >= numsize || !wd_need_info() || !config->msg_cnt)
 		return;
 
 	sqn = config->ctxs[idx].sqn;
-	if (sqn >= numsize)
-		return;
-
-	config->msg_cnt[sqn]++;
+	if (sqn < numsize)
+		config->msg_cnt[sqn]++;
 }
 
 /**
