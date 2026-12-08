@@ -7,6 +7,8 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -758,6 +760,7 @@ static int str_to_bool(const char *s, bool *target)
 static int parse_num_on_numa(const char *s, int *num, int *node)
 {
 	char *sep, *start, *left;
+	long value;
 
 	if (!strlen(s)) {
 		WD_ERR("invalid: input string length is zero!\n");
@@ -774,8 +777,19 @@ static int parse_num_on_numa(const char *s, int *num, int *node)
 		goto out;
 
 	if (is_number(sep) && is_number(left)) {
-		*num = strtol(sep, NULL, 10);
-		*node = strtol(left, NULL, 10);
+		errno = 0;
+		value = strtol(sep, NULL, DECIMAL_NUMBER);
+		if (errno || value > INT_MAX)
+			goto out;
+
+		*num = (int)value;
+
+		errno = 0;
+		value = strtol(left, NULL, DECIMAL_NUMBER);
+		if (errno || value > INT_MAX)
+			goto out;
+
+		*node = (int)value;
 		free(start);
 		return 0;
 	}
@@ -844,7 +858,7 @@ static void wd_free_ctx_table(struct wd_env_config *config)
 }
 
 static int get_and_fill_ctx_num(struct wd_env_config_per_numa *config_numa,
-				const char *p, int ctx_num)
+				const char *p, __u32 ctx_num)
 {
 	struct wd_ctx_range **ctx_table = config_numa->ctx_table;
 	const char *type;
@@ -898,7 +912,7 @@ static int wd_parse_section(struct wd_env_config *config, char *section)
 	if (ret)
 		return ret;
 
-	ret = get_and_fill_ctx_num(config_numa, section, ctx_num);
+	ret = get_and_fill_ctx_num(config_numa, section, (__u32)ctx_num);
 	if (ret) {
 		WD_ERR("invalid: ctx section got wrong ctx type: %s!\n",
 		       section);

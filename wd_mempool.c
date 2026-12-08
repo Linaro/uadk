@@ -20,6 +20,7 @@
 #define SYSFS_NODE_PATH			"/sys/devices/system/node/node"
 #define MAX_HP_STR_SIZE			64
 #define HUGETLB_FLAG_ENCODE_SHIFT	26
+#define DECIMAL_NUMBER			10
 
 #define BITS_PER_LONG			((unsigned int)sizeof(unsigned long) * 8)
 #define BITS_TO_LONGS(bits) \
@@ -669,7 +670,7 @@ static int get_hugepage_info_per_type(const char *hugepage_path, int path_size, 
 	size_pos++;
 
 	errno = 0;
-	val = strtol(size_pos, &endptr, 10);
+	val = strtol(size_pos, &endptr, DECIMAL_NUMBER);
 	if (errno || endptr == size_pos || val < 0) {
 		WD_ERR("failed to resolve size pos to number: %s!\n", size_pos);
 		return errno ? -errno : -WD_EINVAL;
