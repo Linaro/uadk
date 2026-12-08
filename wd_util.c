@@ -1853,7 +1853,7 @@ static void dladdr_empty(void)
 
 static int line_check_valid(char *line)
 {
-	line[strcspn(line, "\n")] = 0;
+	line[strcspn(line, "\r\n")] = 0;
 	if (line[0] == '\0' || line[0] == '#')
 		return 0;
 
@@ -1895,7 +1895,7 @@ static int check_uadk_config_file(const char *wd_dir, const char *lib_file)
 		if (!line_check_valid(line))
 			continue;
 
-		if (strstr(line, lib_file)) {
+		if (!strcmp(line, lib_file)) {
 			ret = 0;
 			goto close_fp;
 		}
@@ -1986,10 +1986,11 @@ free_path:
  */
 static int file_check_valid(const char *lib_file)
 {
-#define MIN_FILE_LEN 6
+#define MIN_FILE_LEN 7
+#define FILE_HEAD_LEN 3
 #define FILE_TAIL_LEN 3
-	const char *dot = strrchr(lib_file, '.');
-	size_t len;
+	size_t len, i;
+	char c;
 
 	/* Check if the filename length is sufficient. */
 	len = strlen(lib_file);
@@ -1997,12 +1998,26 @@ static int file_check_valid(const char *lib_file)
 		return -EINVAL;
 
 	/* Check if it starts with "lib". */
-	if (strncmp(lib_file, "lib", FILE_TAIL_LEN) != 0)
+	if (strncmp(lib_file, "lib", FILE_HEAD_LEN))
 		return -EINVAL;
 
 	/* Check if it ends with ".so". */
-	if (!dot || strcmp(dot, ".so") != 0)
+	if (strcmp(lib_file + len - FILE_TAIL_LEN, ".so"))
 		return -EINVAL;
+
+	/*
+	 * Check that the whole name uses plain ASCII file name characters,
+	 * so junk names (whitespace, control characters) stay silent.
+	 */
+	for (i = 0; i < len; i++) {
+		c = lib_file[i];
+
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		    (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')
+			continue;
+
+		return -EINVAL;
+	}
 
 	return 0;
 }
@@ -2073,6 +2088,10 @@ static struct drv_lib_list *load_libraries_from_config(const char *config_path,
 	/* Read config file line by line */
 	while (fgets(line, PATH_MAX, config_file)) {
 		if (!line_check_valid(line))
+			continue;
+
+		/* A config line must be a plain file name, not a path. */
+		if (strchr(line, '/'))
 			continue;
 
 		ret = snprintf(lib_path, PATH_MAX, "%s/%s", lib_dir_path, line);
