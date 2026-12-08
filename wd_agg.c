@@ -483,7 +483,6 @@ handle_t wd_agg_alloc_sess(struct wd_agg_sess_setup *setup)
 		wd_agg_setting.sched.h_sched_ctx,
 		sess->sched_key, &params);
 
-
 	ret = wd_agg_init_sess_priv(sess, setup);
 	if (ret)
 		goto free_key;

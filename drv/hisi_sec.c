@@ -765,7 +765,7 @@ static void aead_free_aiv_addr(struct wd_aead_msg *msg)
 	struct wd_aead_aiv_addr *aiv_addr = (struct wd_aead_aiv_addr *)msg->drv_cfg;
 	__u32 aiv_idx;
 
-	aiv_idx = (msg->aiv - aiv_addr->aiv) >> AEAD_AIV_OFFSET;
+	aiv_idx = (__u32)(msg->aiv - aiv_addr->aiv) >> AEAD_AIV_OFFSET;
 	__atomic_clear(&aiv_addr->aiv_status[aiv_idx], __ATOMIC_RELEASE);
 }
 
@@ -3177,7 +3177,7 @@ static int aead_mem_nosva_map(struct wd_aead_msg *msg, struct hisi_sec_sqe *sqe,
 
 	/* CCM/GCM should init a_iv */
 	set_aead_auth_iv(msg);
-	phy_addr = aiv_addr->aiv_nosva + (idx << AEAD_AIV_OFFSET);
+	phy_addr = aiv_addr->aiv_nosva + ((__u32)idx << AEAD_AIV_OFFSET);
 	sqe->type2.a_ivin_addr = (__u64)(uintptr_t)phy_addr;
 
 	return 0;
@@ -3704,7 +3704,7 @@ static int aead_mem_nosva_map_v3(struct wd_aead_msg *msg, struct hisi_sec_sqe3 *
 
 	/* CCM/GCM should init a_iv */
 	set_aead_auth_iv(msg);
-	phy_addr = aiv_addr->aiv_nosva + (idx << AEAD_AIV_OFFSET);
+	phy_addr = aiv_addr->aiv_nosva + ((__u32)idx << AEAD_AIV_OFFSET);
 	sqe->auth_ivin.a_ivin_addr = (__u64)(uintptr_t)phy_addr;
 
 	return 0;

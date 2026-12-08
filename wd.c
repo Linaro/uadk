@@ -125,7 +125,7 @@ static int get_raw_attr(const char *dev_root, const char *attr, char *buf,
 {
 	char attr_file[PATH_STR_SIZE];
 	char attr_path[PATH_MAX];
-	char *ptrRet = NULL;
+	char *ptr_ret = NULL;
 	ssize_t size;
 	int fd;
 
@@ -136,8 +136,8 @@ static int get_raw_attr(const char *dev_root, const char *attr, char *buf,
 		return -WD_EINVAL;
 	}
 
-	ptrRet = realpath(attr_file, attr_path);
-	if (ptrRet == NULL) {
+	ptr_ret = realpath(attr_file, attr_path);
+	if (ptr_ret == NULL) {
 		WD_ERR("failed to resolve path, attr_file: %s!\n", attr_file);
 		return -WD_ENODEV;
 	}
@@ -192,7 +192,7 @@ static int get_str_attr(struct uacce_dev *dev, const char *attr, char *buf,
 	}
 
 	ret = size;
-	if (ret == buf_sz)
+	if ((__u32)ret == buf_sz)
 		ret--;
 
 	buf[ret] = '\0';
@@ -369,7 +369,7 @@ char *wd_get_accel_name(char *dev_path, int no_apdx)
 
 out:
 	/* remove '-' and digits */
-	len = (dash && appendix) ? strlen(name) - strlen(dash) : strlen(name);
+	len = (dash && appendix) ? (int)(strlen(name) - strlen(dash)) : (int)strlen(name);
 
 	return strndup(name, len);
 }
@@ -407,14 +407,14 @@ handle_t wd_request_ctx(struct uacce_dev *dev)
 {
 	struct wd_ctx_h	*ctx;
 	char char_dev_path[PATH_MAX];
-	char *ptrRet = NULL;
+	char *ptr_ret = NULL;
 	int fd;
 
 	if (!dev || !strlen(dev->dev_root))
 		return 0;
 
-	ptrRet = realpath(dev->char_dev_path, char_dev_path);
-	if (ptrRet == NULL)
+	ptr_ret = realpath(dev->char_dev_path, char_dev_path);
+	if (ptr_ret == NULL)
 		return 0;
 
 	fd = open(char_dev_path, O_RDWR | O_CLOEXEC);
@@ -1025,7 +1025,6 @@ alloc_err:
 int wd_get_dev_usage(struct uacce_dev *dev, const char *alg_name, __u8 alg_op_type)
 {
 	char *dev_name;
-	int ret;
 
 	if (!dev || !alg_name) {
 		WD_ERR("invalid: dev or alg name is NULL!\n");
@@ -1039,11 +1038,9 @@ int wd_get_dev_usage(struct uacce_dev *dev, const char *alg_name, __u8 alg_op_ty
 
 	dev_name = strrchr(dev->char_dev_path, '/');
 	if (!dev_name) {
-		WD_ERR("failed to get dev_nmae!\n");
+		WD_ERR("failed to get dev_name!\n");
 		return -WD_EINVAL;
 	}
 
-	ret = wd_alg_get_dev_usage(dev_name + 1, alg_name, alg_op_type);
-
-	return ret;
+	return wd_alg_get_dev_usage(dev_name + 1, alg_name, alg_op_type);
 }

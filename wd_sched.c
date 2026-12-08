@@ -100,8 +100,8 @@ struct wd_sched_domain_idx_cache {
 	__u8 load_decreased;			    /* Non-zero if poll ever decremented load */
 
 	/* Configuration */
-	__u32 update_interval;		    /* Min load update interval */
-	__u8 policy;				/* Scheduling policy */
+	__u32 update_interval;			    /* Min load update interval */
+	__u8 policy;				    /* Scheduling policy */
 
 	/* Synchronization */
 	pthread_mutex_t cache_lock;		    /* Lock for structure modifications */
@@ -842,8 +842,8 @@ static int wd_sched_skey_update_load(struct wd_sched_domain_idx_cache *cache,
 		__atomic_fetch_add(&cache->load_values[ctx_idx], delta, __ATOMIC_RELAXED);
 	else {
 		__atomic_fetch_sub(&cache->load_values[ctx_idx], -delta, __ATOMIC_RELAXED);
-		if (unlikely(!cache->load_decreased))
-			cache->load_decreased = 1;
+		if (unlikely(!__atomic_load_n(&cache->load_decreased, __ATOMIC_RELAXED)))
+			__atomic_store_n(&cache->load_decreased, 1, __ATOMIC_RELEASE);
 	}
 	return WD_SUCCESS;
 }
@@ -1194,7 +1194,6 @@ static __u16 sched_get_poll_skey_idx(struct wd_sched_ctx *sched_ctx)
 	/* Assign unique sequence number on first call */
 	if (unlikely(thread_seq == UINT32_MAX)) {
 		thread_seq = __atomic_fetch_add(&global_seq_counter, 1, __ATOMIC_RELAXED);
-
 		/* Basic overflow protection */
 		if (thread_seq >= UINT32_MAX - 1)
 			WD_DEBUG("Thread sequence counter approaching limit: %u\n", thread_seq);
@@ -1825,7 +1824,8 @@ static __u32 skey_sched_pick_next_ctx(handle_t h_sched_ctx, void *sched_key,
 		wd_sched_skey_update_load(idx_cache, ctx_idx, 1);
 	} else {
 		min_load = __atomic_load_n(&idx_cache->load_values[ctx_idx], __ATOMIC_RELAXED);
-		if (min_load >= HW_QUEUE_FULL_DEPTH && idx_cache->load_decreased > 0)
+		if (min_load >= HW_QUEUE_FULL_DEPTH &&
+		     __atomic_load_n(&idx_cache->load_decreased, __ATOMIC_ACQUIRE) > 0)
 			return QUEUE_FULL_POS;
 		wd_sched_skey_update_load(idx_cache, ctx_idx, 1);
 	}

@@ -278,7 +278,6 @@ err_shm_del:
 static void wd_sched_set_param_default(handle_t h_sched_ctx,
 				       void *sched_key, void *sched_param)
 {
-
 }
 
 int wd_init_sched(struct wd_sched *in, struct wd_sched *from)
@@ -1451,7 +1450,7 @@ int wd_set_epoll_en(const char *var_name, bool *epoll_en)
 
 	s = secure_getenv(var_name);
 	if (!s || !strlen(s)) {
-		*epoll_en = 0;
+		*epoll_en = false;
 		return 0;
 	}
 
@@ -2279,8 +2278,9 @@ int wd_ctx_bind_drivers(struct wd_ctx_config_internal *config_api,
 	}
 
 	if (!config_in || !config_in->drv_array || !config_in->drv_count) {
-		WD_ERR("invalid: V2 parameters, config_in=%p, drv_array=%p, ctx_num=%u!\n",
-		       config_in, config_in ? config_in->drv_array : NULL,
+		WD_ERR("invalid: V2 parameters, config_in=%s, drv_array=%s, ctx_num=%u!\n",
+		       config_in ? "valid" : "null",
+		       (config_in && config_in->drv_array) ? "valid" : "null",
 		       config_in ? config_in->ctx_num : 0);
 		return -WD_EINVAL;
 	}
@@ -3213,7 +3213,7 @@ static bool wd_check_sva_mode(const char *alg_type)
 	if (!dev_list || !dev_list->dev)
 		return true;
 
-	if (!(dev_list->dev->flags & UACCE_DEV_SVA))
+	if (!((unsigned int)dev_list->dev->flags & UACCE_DEV_SVA))
 		is_sva = false;
 
 	wd_free_list_accels(dev_list);

@@ -612,12 +612,12 @@ static int get_value_from_sysfs(const char *path, ssize_t path_size)
 {
 	char buf[MAX_ATTR_STR_SIZE] = {'\0'};
 	char dev_path[PATH_MAX];
-	char *ptrRet = NULL;
+	char *ptr_ret = NULL;
 	ssize_t size;
 	int fd, ret;
 
-	ptrRet = realpath(path, dev_path);
-	if (!ptrRet) {
+	ptr_ret = realpath(path, dev_path);
+	if (!ptr_ret) {
 		WD_ERR("failed to resolve path: %s!\n", path);
 		return -WD_ENODEV;
 	}
@@ -974,8 +974,11 @@ void wd_mempool_stats(handle_t mempool, struct wd_mempool_stats *stats)
 	stats->blk_size = mp->blk_size;
 	stats->blk_num = mp->blk_num;
 	stats->free_blk_num = mp->free_blk_num;
-	stats->blk_usage_rate = (stats->blk_num - mp->free_blk_num) /
-				stats->blk_num * WD_HUNDRED;
+	if (!stats->blk_num)
+		stats->blk_usage_rate = 0;
+	else
+		stats->blk_usage_rate = (stats->blk_num - mp->free_blk_num) /
+					stats->blk_num * WD_HUNDRED;
 
 	pthread_spin_unlock(&mp->lock);
 }
@@ -992,12 +995,14 @@ void wd_blockpool_stats(handle_t blkpool, struct wd_blockpool_stats *stats)
 	}
 
 	pthread_spin_lock(&bp->lock);
-
 	stats->block_size = bp->blk_size;
 	stats->block_num = bp->depth;
 	stats->free_block_num = bp->free_block_num;
-	stats->block_usage_rate = (bp->depth - bp->free_block_num) /
-				  bp->depth * WD_HUNDRED;
+	if (!bp->depth)
+		stats->block_usage_rate = 0;
+	else
+		stats->block_usage_rate = (bp->depth - bp->free_block_num) /
+					  bp->depth * WD_HUNDRED;
 
 	TAILQ_FOREACH(iter, &bp->mz_list, node)
 		size += (iter->end - iter->begin + 1) * bp->mp->blk_size;
