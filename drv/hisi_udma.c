@@ -569,7 +569,7 @@ static int udma_get_usage(void *param)
 			if (!strcmp(udma_usage->dev_name, ctx_dev_name)) {
 				qp = (handle_t)wd_ctx_get_priv(uctx->ctxs[i]->ctx);
 				if (qp)
-					return hisi_qm_get_usage(qp, 0);
+					return hisi_qm_get_usage(qp, UDMA_ALG_TYPE);
 			}
 		}
 	}
