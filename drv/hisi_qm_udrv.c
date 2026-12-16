@@ -812,8 +812,8 @@ void hisi_set_msg_id(handle_t h_qp, __u32 *tag)
 
 static void *hisi_qm_create_sgl(__u32 sge_num, struct wd_mm_ops *mm_ops)
 {
+	size_t size;
 	void *sgl;
-	int size;
 
 	size = sizeof(struct hisi_sgl) +
 			sge_num * (sizeof(struct hisi_sge)) + HISI_SGL_ALIGE;
