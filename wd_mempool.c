@@ -20,6 +20,7 @@
 #define SYSFS_NODE_PATH			"/sys/devices/system/node/node"
 #define MAX_HP_STR_SIZE			64
 #define HUGETLB_FLAG_ENCODE_SHIFT	26
+#define DECIMAL_NUMBER			10
 
 #define BITS_PER_LONG			((unsigned int)sizeof(unsigned long) * 8)
 #define BITS_TO_LONGS(bits) \
@@ -189,7 +190,7 @@ static __always_inline unsigned long wd_ffs(unsigned long target_word)
 	return num;
 }
 
-static struct bitmap *create_bitmap(int bits)
+static struct bitmap *create_bitmap(unsigned int bits)
 {
 	struct bitmap *bm;
 
@@ -434,8 +435,8 @@ err_clear_bit:
 /* In this case, multiple blocks are in one mem block */
 static int alloc_mem_multi_in_one(struct mempool *mp, struct blkpool *bp)
 {
-	int mem_splited_num = mp->blk_size / bp->blk_size;
-	int blk_num = bp->depth;
+	unsigned int mem_splited_num = mp->blk_size / bp->blk_size;
+	unsigned int blk_num = bp->depth;
 	int ret = -WD_ENOMEM;
 	int pos = 0;
 
@@ -451,7 +452,7 @@ static int alloc_mem_multi_in_one(struct mempool *mp, struct blkpool *bp)
 
 		mp->free_blk_num--;
 		mp->real_size -= mp->blk_size;
-		blk_num -= mem_splited_num;
+		blk_num -= MIN(blk_num, mem_splited_num);
 		pos = ret;
 	}
 
@@ -471,9 +472,9 @@ err_check_size:
  */
 static int alloc_mem_one_need_multi(struct mempool *mp, struct blkpool *bp)
 {
-	int mem_combined_num = bp->blk_size / mp->blk_size +
-			       (bp->blk_size % mp->blk_size ? 1 : 0);
-	int blk_num = bp->depth;
+	unsigned int mem_combined_num = bp->blk_size / mp->blk_size +
+					(bp->blk_size % mp->blk_size ? 1 : 0);
+	unsigned int blk_num = bp->depth;
 	int ret = -WD_ENOMEM;
 	int pos = 0;
 
@@ -612,12 +613,12 @@ static int get_value_from_sysfs(const char *path, ssize_t path_size)
 {
 	char buf[MAX_ATTR_STR_SIZE] = {'\0'};
 	char dev_path[PATH_MAX];
-	char *ptrRet = NULL;
+	char *ptr_ret = NULL;
 	ssize_t size;
 	int fd, ret;
 
-	ptrRet = realpath(path, dev_path);
-	if (!ptrRet) {
+	ptr_ret = realpath(path, dev_path);
+	if (!ptr_ret) {
 		WD_ERR("failed to resolve path: %s!\n", path);
 		return -WD_ENODEV;
 	}
@@ -655,8 +656,9 @@ static int get_hugepage_info_per_type(const char *hugepage_path, int path_size, 
 {
 	char path[MAX_ATTR_STR_SIZE];
 	char *name = hp_dir->d_name;
-	unsigned long size;
+	char *endptr = NULL;
 	char *size_pos;
+	long val;
 	int ret;
 
 	size_pos = index(name, '-');
@@ -668,12 +670,12 @@ static int get_hugepage_info_per_type(const char *hugepage_path, int path_size, 
 	size_pos++;
 
 	errno = 0;
-	size = strtol(size_pos, NULL, 10);
-	if (errno) {
+	val = strtol(size_pos, &endptr, DECIMAL_NUMBER);
+	if (errno || endptr == size_pos || val < 0) {
 		WD_ERR("failed to resolve size pos to number: %s!\n", size_pos);
-		return -errno;
+		return errno ? -errno : -WD_EINVAL;
 	}
-	cfg->page_size = size << PAGE_SIZE_OFFSET;
+	cfg->page_size = (unsigned long)val << PAGE_SIZE_OFFSET;
 
 	ret = snprintf(path, sizeof(path), "%s/%s/nr_hugepages", hugepage_path,
 		       name);
@@ -865,7 +867,7 @@ static void free_hugepage_mem(struct mempool *mp)
 static int init_mempool(struct mempool *mp)
 {
 	/* size of mp should align to 4KB */
-	int bits = mp->size / mp->blk_size;
+	unsigned int bits = mp->size / mp->blk_size;
 	struct bitmap *bm;
 
 	bm = create_bitmap(bits);
@@ -973,8 +975,11 @@ void wd_mempool_stats(handle_t mempool, struct wd_mempool_stats *stats)
 	stats->blk_size = mp->blk_size;
 	stats->blk_num = mp->blk_num;
 	stats->free_blk_num = mp->free_blk_num;
-	stats->blk_usage_rate = (stats->blk_num - mp->free_blk_num) /
-				stats->blk_num * WD_HUNDRED;
+	if (!stats->blk_num)
+		stats->blk_usage_rate = 0;
+	else
+		stats->blk_usage_rate = (stats->blk_num - mp->free_blk_num) /
+					stats->blk_num * WD_HUNDRED;
 
 	pthread_spin_unlock(&mp->lock);
 }
@@ -991,12 +996,14 @@ void wd_blockpool_stats(handle_t blkpool, struct wd_blockpool_stats *stats)
 	}
 
 	pthread_spin_lock(&bp->lock);
-
 	stats->block_size = bp->blk_size;
 	stats->block_num = bp->depth;
 	stats->free_block_num = bp->free_block_num;
-	stats->block_usage_rate = (bp->depth - bp->free_block_num) /
-				  bp->depth * WD_HUNDRED;
+	if (!bp->depth)
+		stats->block_usage_rate = 0;
+	else
+		stats->block_usage_rate = (bp->depth - bp->free_block_num) /
+					  bp->depth * WD_HUNDRED;
 
 	TAILQ_FOREACH(iter, &bp->mz_list, node)
 		size += (iter->end - iter->begin + 1) * bp->mp->blk_size;

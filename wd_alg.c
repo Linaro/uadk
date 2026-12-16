@@ -229,7 +229,7 @@ static bool wd_alg_check_available(int calc_type,
  *   TASK_INSTR →  calc_type != UADK_ALG_HW  (CE_INSTR | SVE_INSTR | SOFT)
  *   TASK_MIX   →  all calc_type values
  */
-static inline bool wd_alg_drv_type_match(int task_type, int drv_calc_type)
+static bool wd_alg_drv_type_match(int task_type, int drv_calc_type)
 {
 	switch (task_type) {
 	case TASK_HW:
@@ -357,7 +357,7 @@ int wd_alg_driver_register(struct wd_alg_driver *drv)
 		/* Append to list tail */
 		alg_registry.tail->next = target_node;
 		alg_registry.tail = target_node;
-		__atomic_fetch_add(&alg_registry.drv_type_num, 1, __ATOMIC_RELAXED);
+		alg_registry.drv_type_num++;
 	}
 
 	pthread_mutex_unlock(&alg_registry.mutex);
@@ -419,7 +419,7 @@ void wd_alg_driver_unregister(struct wd_alg_driver *drv)
 		npre->next = pnext->next;
 		free(pnext);
 		if (alg_registry.drv_type_num > 0)
-			__atomic_fetch_sub(&alg_registry.drv_type_num, 1, __ATOMIC_RELAXED);
+			alg_registry.drv_type_num--;
 	}
 
 	pthread_mutex_unlock(&alg_registry.mutex);
@@ -817,7 +817,6 @@ int wd_get_drv_array(const char *alg_type, int task_type, const char *drv_name,
 	while (node) {
 		if (strcmp(node->alg_type, alg_type) == 0 &&
 		    wd_alg_drv_type_match(task_type, node->calc_type)) {
-
 			if (drv_name && strcmp(node->drv_name, drv_name) != 0) {
 				node = node->next;
 				continue;

@@ -146,10 +146,11 @@ static int hash_mb_init_poll_queue(struct hash_mb_poll_queue *poll_queue)
 
 static int hash_mb_queue_init(struct wd_ctx_config_internal *config)
 {
+	__u32 ctx_num = config->ctx_num;
 	struct hash_mb_queue *mb_queue;
-	int ctx_num = config->ctx_num;
 	struct wd_soft_ctx *ctx;
-	int i, ret;
+	__u32 i;
+	int ret;
 
 	for (i = 0; i < ctx_num; i++) {
 		if (strcmp(config->ctxs[i].drv->drv_name, "hash_mb") ||

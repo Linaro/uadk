@@ -380,8 +380,7 @@ static void qm_parse_zip_sqe_set_status(struct wcrypto_comp_msg *recv_msg,
 	else if (status == HW_NEGACOMPRESS)
 		recv_msg->status = WCRYPTO_NEGTIVE_COMP_ERR;
 
-	/* deflate type no crc, need return status */
-	if (ctx_st == HW_DECOMP_NO_CRC)
+	if (ctx_st == HW_DECOMP_NO_CRC && recv_msg->status == 0)
 		recv_msg->status = WCRYPTO_DECOMP_NO_CRC;
 	/* last block no space, need resend null size req */
 	else if (ctx_st == HW_DECOMP_NO_SPACE)

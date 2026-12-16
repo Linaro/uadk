@@ -162,6 +162,8 @@ struct hisi_comp_buf {
 	__u32 status;
 	/* Denoted internal store sgl */
 	struct wd_datalist list_dst;
+	/* HW can still produce output without new input */
+	bool more_out;
 };
 
 struct hisi_comp_sqe_addr {
@@ -330,6 +332,8 @@ static int check_store_buf(struct wd_comp_msg *msg)
 		req->status = WD_EAGAIN;
 	}
 
+	msg->out_pending = (buf->pending_out != 0) || buf->more_out;
+
 	return 1;
 }
 
@@ -337,7 +341,9 @@ static void copy_from_hw(struct wd_comp_msg *msg, struct hisi_comp_buf *buf)
 {
 	struct wd_comp_req *req = &msg->req;
 	__u32 copy_len;
+	bool ended;
 
+	ended = (req->status == WD_STREAM_END);
 	copy_len = copy_to_out(msg, buf, msg->produced);
 	buf->pending_out = msg->produced - copy_len;
 	msg->produced = copy_len;
@@ -354,11 +360,20 @@ static void copy_from_hw(struct wd_comp_msg *msg, struct hisi_comp_buf *buf)
 		 * The end flag is cached. It can be output only
 		 * after the data is completely copied to the output.
 		 */
-		if (req->status == WD_STREAM_END)
-			buf->status = req->status;
+		if (ended)
+			buf->status = WD_STREAM_END;
 
 		req->status = WD_EAGAIN;
 	}
+
+	/*
+	 * Keep the drainable state detected from the hardware response so it
+	 * survives the subsequent skip-hardware calls that only empty the
+	 * store buffer. A stream end with truncated output means the rest of
+	 * the decoded data is still held by the hardware.
+	 */
+	buf->more_out = ended || msg->out_pending;
+	msg->out_pending = (buf->pending_out != 0) || buf->more_out;
 }
 
 static int check_enable_store_buf(struct wd_comp_msg *msg, __u32 out_size, int head_size)
@@ -666,7 +681,7 @@ static int fill_buf_deflate_generic(struct hisi_zip_sqe *sqe,
 			memcpy(dst, head, head_size);
 			dst += head_size;
 			out_size -= head_size;
-		} else {
+		} else if (msg->stream_mode == WD_COMP_STATELESS) {
 			src += head_size;
 			in_size -= head_size;
 		}
@@ -844,7 +859,8 @@ static int fill_buf_deflate_sgl_generic(handle_t h_qp, struct hisi_zip_sqe *sqe,
 		memcpy(req->list_dst->data, head, head_size);
 		dst_skip = head_size;
 		out_size -= head_size;
-	} else if (head != NULL && msg->req.op_type == WD_DIR_DECOMPRESS) {
+	} else if (head != NULL && msg->req.op_type == WD_DIR_DECOMPRESS &&
+		   msg->stream_mode == WD_COMP_STATELESS) {
 		src_skip = head_size;
 		in_size -= head_size;
 	}
@@ -1340,7 +1356,7 @@ static void get_data_size_zlib(struct hisi_zip_sqe *sqe, enum wd_comp_op_type op
 	if (stream_pos) {
 		if (op_type == WD_DIR_COMPRESS)
 			recv_msg->produced += ZLIB_HEADER_SZ;
-		else
+		else if (recv_msg->stream_mode == WD_COMP_STATELESS)
 			recv_msg->in_cons += ZLIB_HEADER_SZ;
 	}
 }
@@ -1356,7 +1372,7 @@ static void get_data_size_gzip(struct hisi_zip_sqe *sqe, enum wd_comp_op_type op
 	if (stream_pos) {
 		if (op_type == WD_DIR_COMPRESS)
 			recv_msg->produced += GZIP_HEADER_SZ;
-		else
+		else if (recv_msg->stream_mode == WD_COMP_STATELESS)
 			recv_msg->in_cons += GZIP_HEADER_SZ;
 	}
 }
@@ -1728,13 +1744,27 @@ static int parse_zip_sqe(struct hisi_qp *qp, struct hisi_zip_sqe *sqe,
 	get_ctx_buf(sqe, recv_msg);
 
 	/* last block no space, need resend null size req */
-	if (ctx_st == HZ_DECOMP_NO_SPACE)
+	if (ctx_st == HZ_DECOMP_NO_SPACE) {
 		recv_msg->req.status = WD_EAGAIN;
+		recv_msg->out_pending = true;
+	}
 
 	/* last block no space when decomping, need resend null size req */
-	if (ctx_st == HZ_DECOMPING_NO_SPACE && recv_msg->req.src_len == recv_msg->in_cons &&
-	    (sqe->ctx_dw0 & HZ_CTX_BFINAL_MASK) && (sqe->ctx_dw1 & HZ_CTX_STORE_MASK))
+	if (ctx_st == HZ_DECOMPING_NO_SPACE &&
+	    recv_msg->req.src_len == recv_msg->in_cons &&
+	    (sqe->ctx_dw0 & HZ_CTX_BFINAL_MASK) &&
+	    (sqe->ctx_dw1 & HZ_CTX_STORE_MASK)) {
 		recv_msg->req.status = WD_EAGAIN;
+
+		/*
+		 * Only a full output buffer means the hardware still holds
+		 * decodable data. A partial buffer (BFINAL set while the
+		 * block is not complete) needs more input, not a null-size
+		 * drain, so it must not open the zero-length gate.
+		 */
+		if (recv_msg->produced == recv_msg->avail_out)
+			recv_msg->out_pending = true;
+	}
 
 	/*
 	 * The ctx_core_status reflects the hardware context state.

@@ -32,11 +32,17 @@
 
 #define MAX_WAIT_CNT			10000000
 #define SM2_KEY_SIZE			32
-#define SM2_PONIT_SIZE			64
+#define SM2_POINT_SIZE			64
 #define MAX_HASH_LENS			BITS_TO_BYTES(521)
 #define HW_PLAINTEXT_BYTES_MAX		BITS_TO_BYTES(4096)
 #define HPRE_CTX_Q_NUM_DEF		1
 #define	MAP_PAIR_NUM_MAX		6
+
+/* SM2 KDF counter size in bytes (big-endian 32-bit) */
+#define SM2_KDF_CTR_BYTES		4
+/* SM2 XOR batch word: 8-byte batch word on __u64 */
+#define SM2_XOR_WORD_BYTES		8
+#define SM2_XOR_WORD_SHIFT		3
 
 #define CRT_PARAMS_SZ(key_size)		((5 * (key_size)) >> 1)
 #define CRT_GEN_PARAMS_SZ(key_size)	((7 * (key_size)) >> 1)
@@ -358,6 +364,26 @@ static int hpre_bin_to_crypto_bin(char *dst, const char *src, __u32 b_size,
 	return b_size - k;
 }
 
+/*
+ * Convert a single wd_dtb from crypto big-endian to HPRE hardware format
+ * in-place, then set dsize = bsize so that is_hpre_bin_fmt() returns true
+ * (lens == 0) on any subsequent call. This makes the conversion idempotent:
+ * repeating it on already-converted data is a no-op, preventing corruption
+ * when the same key is reused across multiple sends.
+ */
+static int trans_dtb_to_hpre_bin(struct wd_dtb *param, const char *p_name)
+{
+	int ret;
+
+	ret = crypto_bin_to_hpre_bin(param->data, (const char *)param->data,
+				     param->bsize, param->dsize, p_name);
+	if (ret)
+		return ret;
+
+	param->dsize = param->bsize;
+	return WD_SUCCESS;
+}
+
 static int fill_rsa_crt_prikey2(struct wd_rsa_prikey *prikey,
 				   void **data)
 {
@@ -366,36 +392,25 @@ static int fill_rsa_crt_prikey2(struct wd_rsa_prikey *prikey,
 
 	wd_rsa_get_crt_prikey_params(prikey, &wd_dq, &wd_dp,
 				&wd_qinv, &wd_q, &wd_p);
-	ret = crypto_bin_to_hpre_bin(wd_dq->data, (const char *)wd_dq->data,
-				wd_dq->bsize, wd_dq->dsize, "rsa crt dq");
+	ret = trans_dtb_to_hpre_bin(wd_dq, "rsa crt dq");
 	if (ret)
 		return ret;
-	wd_dq->dsize = wd_dq->bsize;
 
-	ret = crypto_bin_to_hpre_bin(wd_dp->data, (const char *)wd_dp->data,
-				wd_dp->bsize, wd_dp->dsize, "rsa crt dp");
+	ret = trans_dtb_to_hpre_bin(wd_dp, "rsa crt dp");
 	if (ret)
 		return ret;
-	wd_dp->dsize = wd_dp->bsize;
 
-	ret = crypto_bin_to_hpre_bin(wd_q->data, (const char *)wd_q->data,
-				wd_q->bsize, wd_q->dsize, "rsa crt q");
+	ret = trans_dtb_to_hpre_bin(wd_q, "rsa crt q");
 	if (ret)
 		return ret;
-	wd_q->dsize = wd_q->bsize;
 
-	ret = crypto_bin_to_hpre_bin(wd_p->data,
-		(const char *)wd_p->data, wd_p->bsize, wd_p->dsize, "rsa crt p");
+	ret = trans_dtb_to_hpre_bin(wd_p, "rsa crt p");
 	if (ret)
 		return ret;
-	wd_p->dsize = wd_p->bsize;
 
-	ret = crypto_bin_to_hpre_bin(wd_qinv->data,
-		(const char *)wd_qinv->data, wd_qinv->bsize,
-		wd_qinv->dsize, "rsa crt qinv");
+	ret = trans_dtb_to_hpre_bin(wd_qinv, "rsa crt qinv");
 	if (ret)
 		return ret;
-	wd_qinv->dsize = wd_qinv->bsize;
 
 	*data = wd_dq->data;
 
@@ -409,17 +424,13 @@ static int fill_rsa_prikey1(struct wd_rsa_prikey *prikey, void **data)
 	int ret;
 
 	wd_rsa_get_prikey_params(prikey, &wd_d, &wd_n);
-	ret = crypto_bin_to_hpre_bin(wd_d->data, (const char *)wd_d->data,
-				wd_d->bsize, wd_d->dsize, "rsa d");
+	ret = trans_dtb_to_hpre_bin(wd_d, "rsa d");
 	if (ret)
 		return ret;
-	wd_d->dsize = wd_d->bsize;
 
-	ret = crypto_bin_to_hpre_bin(wd_n->data, (const char *)wd_n->data,
-				wd_n->bsize, wd_n->dsize, "rsa n");
+	ret = trans_dtb_to_hpre_bin(wd_n, "rsa n");
 	if (ret)
 		return ret;
-	wd_n->dsize = wd_n->bsize;
 
 	*data = wd_d->data;
 
@@ -432,17 +443,13 @@ static int fill_rsa_pubkey(struct wd_rsa_pubkey *pubkey, void **data)
 	int ret;
 
 	wd_rsa_get_pubkey_params(pubkey, &wd_e, &wd_n);
-	ret = crypto_bin_to_hpre_bin(wd_e->data, (const char *)wd_e->data,
-				wd_e->bsize, wd_e->dsize, "rsa e");
+	ret = trans_dtb_to_hpre_bin(wd_e, "rsa e");
 	if (ret)
 		return ret;
-	wd_e->dsize = wd_e->bsize;
 
-	ret = crypto_bin_to_hpre_bin(wd_n->data, (const char *)wd_n->data,
-				wd_n->bsize, wd_n->dsize, "rsa n");
+	ret = trans_dtb_to_hpre_bin(wd_n, "rsa n");
 	if (ret)
 		return ret;
-	wd_n->dsize = wd_n->bsize;
 
 	*data = wd_e->data;
 
@@ -1136,13 +1143,11 @@ static int trans_cv_param_to_hpre_bin(struct wd_dtb *p, struct wd_dtb *a,
 	if (ret)
 		return ret;
 
-	ret = crypto_bin_to_hpre_bin(a->data, (const char *)a->data,
-					a->bsize, a->dsize, "cv a");
+	ret = trans_dtb_to_hpre_bin(a, "cv a");
 	if (ret)
 		return ret;
 
-	ret = crypto_bin_to_hpre_bin(b->data, (const char *)b->data,
-					b->bsize, b->dsize, "cv b");
+	ret = trans_dtb_to_hpre_bin(b, "cv b");
 	if (ret)
 		return ret;
 
@@ -1151,19 +1156,11 @@ static int trans_cv_param_to_hpre_bin(struct wd_dtb *p, struct wd_dtb *a,
 	if (ret)
 		return ret;
 
-	ret = crypto_bin_to_hpre_bin(g->x.data, (const char *)g->x.data,
-					g->x.bsize, g->x.dsize, "cv gx");
+	ret = trans_dtb_to_hpre_bin(&g->x, "cv gx");
 	if (ret)
 		return ret;
 
-	return crypto_bin_to_hpre_bin(g->y.data, (const char *)g->y.data,
-					g->y.bsize, g->y.dsize, "cv gy");
-}
-
-static int trans_d_to_hpre_bin(struct wd_dtb *d)
-{
-	return crypto_bin_to_hpre_bin(d->data, (const char *)d->data,
-				      d->bsize, d->dsize, "ecc d");
+	return trans_dtb_to_hpre_bin(&g->y, "cv gy");
 }
 
 static bool big_than_one(const char *data, __u32 data_sz)
@@ -1223,7 +1220,7 @@ static int ecc_prepare_prikey(struct wd_ecc_key *key, void **data, int id)
 	if (ret)
 		return ret;
 
-	ret = trans_d_to_hpre_bin(d);
+	ret = trans_dtb_to_hpre_bin(d, "ecc d");
 	if (ret)
 		return ret;
 
@@ -1250,9 +1247,6 @@ static int ecc_prepare_prikey(struct wd_ecc_key *key, void **data, int id)
 		dat[bsize - X448_KEY_BYTES] |= 128;
 	}
 
-	/* Ensure dsize equals bsize to skip byte-swap in crypto_bin_to_hpre_bin */
-	d->dsize = d->bsize;
-
 	if (!big_than_one(dat, bsize)) {
 		WD_ERR("failed to prepare ecc prikey: d <= 1!\n");
 		return -WD_EINVAL;
@@ -1265,18 +1259,13 @@ static int ecc_prepare_prikey(struct wd_ecc_key *key, void **data, int id)
 
 static int trans_pub_to_hpre_bin(struct wd_ecc_point *pub)
 {
-	struct wd_dtb *temp;
 	int ret;
 
-	temp = &pub->x;
-	ret = crypto_bin_to_hpre_bin(temp->data, (const char *)temp->data,
-				     temp->bsize, temp->dsize, "ecc pub x");
+	ret = trans_dtb_to_hpre_bin(&pub->x, "ecc pub x");
 	if (ret)
 		return ret;
 
-	temp = &pub->y;
-	return crypto_bin_to_hpre_bin(temp->data, (const char *)temp->data,
-				      temp->bsize, temp->dsize, "ecc pub y");
+	return trans_dtb_to_hpre_bin(&pub->y, "ecc pub y");
 }
 
 static int ecc_prepare_pubkey(struct wd_ecc_key *key, void **data)
@@ -2383,13 +2372,15 @@ static void msg_pack(char *dst, __u64 *out_len,
 static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 		   __u64 mt_len, struct wd_hash_mt *hash)
 {
+	/* x2||y2 (64B for SM2) + ctr (4B) fits on stack; avoids per-call malloc */
+	char p_in[SM2_POINT_SIZE + SM2_KDF_CTR_BYTES];
 	char p_out[MAX_HASH_LENS] = {0};
-	__u32 h_bytes, x2y2_len;
+	__u8 ctr[SM2_KDF_CTR_BYTES];
 	char *tmp = out->data;
+	__u32 x2y2_len, h_bytes;
 	__u64 m_len = mt_len;
-	__u64 in_len, lens;
-	char *p_in, *t_out;
-	__u8 ctr[4];
+	__u64 in_len;
+	char *t_out;
 	__u32 i = 1;
 	int ret;
 
@@ -2398,10 +2389,15 @@ static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 		return -WD_EINVAL;
 
 	x2y2_len = x2y2->x.dsize + x2y2->y.dsize;
-	lens = x2y2_len + sizeof(ctr);
-	p_in = malloc(lens);
-	if (unlikely(!p_in))
-		return -WD_ENOMEM;
+	if (unlikely(x2y2_len > sizeof(p_in) - sizeof(ctr)))
+		return -WD_EINVAL;
+
+	/*
+	 * x2||y2 is invariant across KDF iterations; copy once before the
+	 * loop and only update the 4-byte counter each iteration.
+	 */
+	memcpy(p_in, x2y2->x.data, x2y2->x.dsize);
+	memcpy(p_in + x2y2->x.dsize, x2y2->y.data, x2y2->y.dsize);
 
 	/*
 	 * Use big-endian mode to store the value of counter i in ctr,
@@ -2409,13 +2405,12 @@ static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 	 */
 	out->dsize = m_len;
 	while (1) {
-		in_len = 0;
 		ctr[3] = i & 0xFF;
 		ctr[2] = (i >> 8) & 0xFF;
 		ctr[1] = (i >> 16) & 0xFF;
 		ctr[0] = (i >> 24) & 0xFF;
-		msg_pack(p_in, &in_len, x2y2->x.data, x2y2_len);
-		msg_pack(p_in, &in_len, ctr, sizeof(ctr));
+		memcpy(p_in + x2y2_len, ctr, sizeof(ctr));
+		in_len = x2y2_len + sizeof(ctr);
 
 		t_out = m_len >= h_bytes ? tmp : p_out;
 		ret = hash->cb(p_in, in_len, t_out, h_bytes, hash->usr);
@@ -2437,18 +2432,33 @@ static int sm2_kdf(struct wd_dtb *out, struct wd_ecc_point *x2y2,
 		i++;
 	}
 
-	free(p_in);
-
 	return ret;
 }
 
 static void sm2_xor(struct wd_dtb *val1, struct wd_dtb *val2)
 {
-	__u32 i;
+	const __u8 *p2 = (const void *)val2->data;
+	__u8 *p1 = (void *)val1->data;
+	__u64 dsize = val1->dsize;
+	__u64 i, nblocks, a, b;
 
-	for (i = 0; i < val1->dsize; ++i)
-		val1->data[i] = (char)((__u8)val1->data[i] ^
-			(__u8)val2->data[i]);
+	/*
+	 * Process SM2_XOR_WORD_BYTES at a time via memcpy to avoid alignment
+	 * issues: dtb->data may not be word-aligned (it points into ecc_in/out
+	 * flexible arrays). memcpy on unsigned long is safe on any alignment
+	 * and lets the compiler emit optimal wide loads/stores.
+	 */
+	nblocks = dsize >> SM2_XOR_WORD_SHIFT;
+	for (i = 0; i < nblocks; i++) {
+		memcpy(&a, p1 + i * SM2_XOR_WORD_BYTES, SM2_XOR_WORD_BYTES);
+		memcpy(&b, p2 + i * SM2_XOR_WORD_BYTES, SM2_XOR_WORD_BYTES);
+		a ^= b;
+		memcpy(p1 + i * SM2_XOR_WORD_BYTES, &a, SM2_XOR_WORD_BYTES);
+	}
+
+	/* Tail: remaining bytes */
+	for (i = nblocks * SM2_XOR_WORD_BYTES; i < dsize; i++)
+		p1[i] ^= p2[i];
 }
 
 static int is_equal(struct wd_dtb *src, struct wd_dtb *dst)
