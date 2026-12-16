@@ -93,7 +93,7 @@ libwd_dae_la_SOURCES=wd_dae.h wd_agg.h wd_agg_drv.h wd_agg.c \
 		     wd_join_gather.h wd_join_gather_drv.h wd_join_gather.c \
 		     wd_util.c wd_util.h wd_sched.c wd_sched.h wd.c wd.h
 
-libwd_comp_la_SOURCES=wd_comp.c wd_comp.h wd_comp_drv.h wd_util.c wd_util.h \
+libwd_comp_la_SOURCES=wd_comp.c wd_comp_hdr.c wd_comp.h wd_comp_drv.h wd_util.c wd_util.h \
 		      wd_sched.c wd_sched.h wd.c wd.h wd_zlibwrapper.c
 
 libhisi_zip_la_SOURCES=drv/hisi_comp.c hisi_comp.h drv/hisi_qm_udrv.c \

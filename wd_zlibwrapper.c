@@ -206,6 +206,22 @@ static int wd_zlib_do_request(z_streamp strm, int flush, enum wd_comp_op_type ty
 		return Z_STREAM_ERROR;
 	}
 
+	if (unlikely(!strm->next_out))
+		return Z_STREAM_ERROR;
+
+	if (unlikely(strm->next_in == NULL && strm->avail_in))
+		return Z_STREAM_ERROR;
+
+	if (unlikely(!h_sess))
+		return Z_STREAM_ERROR;
+
+	/*
+	 * Compression cannot make progress without output space. Decompression
+	 * may still consume the wrapper header, so let the library decide.
+	 */
+	if (!strm->avail_out && type == WD_DIR_COMPRESS)
+		return Z_BUF_ERROR;
+
 	req.src = (void *)strm->next_in;
 	req.src_len = strm->avail_in;
 	req.dst = (void *)strm->next_out;
@@ -214,9 +230,22 @@ static int wd_zlib_do_request(z_streamp strm, int flush, enum wd_comp_op_type ty
 	req.data_fmt = WD_FLAT_BUF;
 	req.last = (flush == Z_FINISH) ? 1 : 0;
 
-	ret = wd_do_comp_strm(h_sess, &req);
+	ret = wd_do_comp_strm_wrapper(h_sess, &req);
 	if (unlikely(ret || req.status == WD_IN_EPARA)) {
-		WD_ERR("failed to do compress, ret = %d, req.status = %u!\n", ret, req.status);
+		WD_ERR("failed to do compress, ret = %d, status = %u!\n",
+		       ret, req.status);
+		/*
+		 * No input or output space means no progress: Z_BUF_ERROR. An
+		 * invalid wrapper header maps to Z_DATA_ERROR; allocation
+		 * failure maps to Z_MEM_ERROR; the rest is a stream error.
+		 */
+		if (type == WD_DIR_DECOMPRESS && ret == -WD_EINVAL) {
+			if (!src_len || !dst_len)
+				return Z_BUF_ERROR;
+			return Z_DATA_ERROR;
+		}
+		if (ret == -WD_ENOMEM)
+			return Z_MEM_ERROR;
 		return Z_STREAM_ERROR;
 	}
 
@@ -226,6 +255,18 @@ static int wd_zlib_do_request(z_streamp strm, int flush, enum wd_comp_op_type ty
 	strm->total_out += req.dst_len;
 	strm->next_in += req.src_len;
 	strm->next_out += req.dst_len;
+
+	/*
+	 * Header-cache EAGAIN: the chunk was cached as header bytes and no
+	 * output was produced. If nothing was consumed either (e.g. the
+	 * caller passed avail_in == 0), report no progress as Z_BUF_ERROR
+	 * so a while (ret == Z_OK) loop terminates.
+	 */
+	if (req.status == WD_EAGAIN) {
+		if (!req.src_len && !req.dst_len)
+			return Z_BUF_ERROR;
+		return Z_OK;
+	}
 
 	if (type == WD_DIR_COMPRESS && flush == Z_FINISH && req.src_len == src_len)
 		ret = Z_STREAM_END;

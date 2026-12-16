@@ -17,8 +17,6 @@
 
 #define HW_CTX_SIZE			0x10000
 #define STREAM_CHUNK			(128 * 1024)
-#define WD_ZLIB_HEADER_SZ		2
-#define WD_GZIP_HEADER_SZ		10
 #define WD_COMP_ALG_TYPE_V1		"comp"
 
 static const char *wd_comp_alg_name[WD_COMP_ALG_MAX] = {
@@ -38,6 +36,7 @@ struct wd_comp_sess {
 	enum wd_mem_type mm_type;
 	bool strm_ctx_fixed;
 	__u32 strm_sync_ctx_idx;
+	struct wd_hdr_state hdr;
 };
 
 struct wd_comp_setting {
@@ -526,6 +525,7 @@ handle_t wd_comp_alloc_sess(struct wd_comp_sess_setup *setup)
 	sess->win_sz = setup->win_sz;
 	sess->stream_pos = WD_COMP_STREAM_NEW;
 	sess->strm_ctx_fixed = false;
+	sess->hdr.stripped = false;
 	sess->strm_sync_ctx_idx = 0;
 
 	sess->mm_type = setup->mm_type;
@@ -573,6 +573,8 @@ void wd_comp_free_sess(handle_t h_sess)
 			free(sess->sched_key);
 	}
 
+	free(sess->hdr.cache);
+
 	free(sess);
 }
 
@@ -586,9 +588,14 @@ int wd_comp_reset_sess(handle_t h_sess)
 	}
 
 	sess->stream_pos = WD_COMP_STREAM_NEW;
+	sess->hdr.flush_pending = false;
 
 	if (sess->ctx_buf)
 		memset(sess->ctx_buf, 0, HW_CTX_SIZE);
+
+	sess->hdr.cache_len = 0;
+	memset(&sess->hdr.scan, 0, sizeof(sess->hdr.scan));
+	sess->hdr.stripped = false;
 
 	return 0;
 }
@@ -609,9 +616,18 @@ static void fill_comp_msg(struct wd_comp_sess *sess, struct wd_comp_msg *msg,
 	msg->req.last = 1;
 }
 
-static int wd_check_alg_buff_size(struct wd_comp_req *req, struct wd_comp_sess *sess)
+static int wd_check_alg_buff_size(struct wd_comp_req *req,
+				  struct wd_comp_sess *sess,
+				  bool allow_zero_dst)
 {
 	if (!req->dst_len) {
+		/*
+		 * A gzip/zlib stream may still consume the wrapper header when
+		 * no output space is left, matching zlib inflate semantics.
+		 */
+		if (allow_zero_dst)
+			return 0;
+
 		WD_ERR("invalid: dst_len is 0!\n");
 		return -WD_EINVAL;
 	}
@@ -628,11 +644,6 @@ static int wd_check_alg_buff_size(struct wd_comp_req *req, struct wd_comp_sess *
 			WD_ERR("invalid: zlib dst_len(%u) is too small!\n", req->dst_len);
 			return -WD_EINVAL;
 		}
-
-		if (req->src_len <= WD_ZLIB_HEADER_SZ && req->op_type == WD_DIR_DECOMPRESS) {
-			WD_ERR("invalid: zlib src_len(%u) is too small!\n", req->src_len);
-			return -WD_EINVAL;
-		}
 	}
 
 	if (sess->alg_type == WD_GZIP) {
@@ -640,17 +651,14 @@ static int wd_check_alg_buff_size(struct wd_comp_req *req, struct wd_comp_sess *
 			WD_ERR("invalid: gzip dst_len(%u) is too small!\n", req->dst_len);
 			return -WD_EINVAL;
 		}
-
-		if (req->src_len <= WD_GZIP_HEADER_SZ && req->op_type == WD_DIR_DECOMPRESS) {
-			WD_ERR("invalid: gzip src_len(%u) is too small!\n", req->src_len);
-			return -WD_EINVAL;
-		}
 	}
 
 	return 0;
 }
 
-static int wd_comp_check_buffer(struct wd_comp_req *req, struct wd_comp_sess *sess)
+static int wd_comp_check_buffer(struct wd_comp_req *req,
+				struct wd_comp_sess *sess,
+				bool allow_zero_dst)
 {
 	if (req->data_fmt == WD_FLAT_BUF) {
 		if (unlikely(!req->src || !req->dst)) {
@@ -664,12 +672,13 @@ static int wd_comp_check_buffer(struct wd_comp_req *req, struct wd_comp_sess *se
 		}
 	}
 
-	return wd_check_alg_buff_size(req, sess);
+	return wd_check_alg_buff_size(req, sess, allow_zero_dst);
 }
 
 static int wd_comp_check_params(struct wd_comp_sess *sess,
 				struct wd_comp_req *req,
-				__u8 mode)
+				__u8 mode,
+				bool allow_zero_dst)
 {
 	int ret;
 
@@ -683,7 +692,7 @@ static int wd_comp_check_params(struct wd_comp_sess *sess,
 		return -WD_EINVAL;
 	}
 
-	ret = wd_comp_check_buffer(req, sess);
+	ret = wd_comp_check_buffer(req, sess, allow_zero_dst);
 	if (unlikely(ret))
 		return ret;
 
@@ -757,13 +766,43 @@ static int wd_comp_sync_job(struct wd_comp_sess *sess,
 	return ret;
 }
 
+/*
+ * Stateless decompress still needs the whole fixed wrapper header in one
+ * request: the driver skips a fixed-length header itself and there is no
+ * cross-packet cache on that path. Only the stateful path (wd_do_comp_strm)
+ * supports a partial header across packets.
+ */
+static int wd_check_stateless_decomp_src(struct wd_comp_sess *sess,
+					 struct wd_comp_req *req)
+{
+	__u32 hdr_sz;
+
+	if (req->op_type != WD_DIR_DECOMPRESS)
+		return 0;
+
+	if (sess->alg_type == WD_ZLIB)
+		hdr_sz = WD_ZLIB_HEADER_SZ;
+	else if (sess->alg_type == WD_GZIP)
+		hdr_sz = WD_GZIP_HEADER_SZ;
+	else
+		return 0;
+
+	if (req->src_len <= hdr_sz) {
+		WD_ERR("invalid: stateless decompress src_len(%u) is too small!\n",
+		       req->src_len);
+		return -WD_EINVAL;
+	}
+
+	return 0;
+}
+
 int wd_do_comp_sync(handle_t h_sess, struct wd_comp_req *req)
 {
 	struct wd_comp_sess *sess = (struct wd_comp_sess *)h_sess;
 	struct wd_comp_msg msg;
 	int ret;
 
-	ret = wd_comp_check_params(sess, req, CTX_MODE_SYNC);
+	ret = wd_comp_check_params(sess, req, CTX_MODE_SYNC, false);
 	if (unlikely(ret))
 		return ret;
 
@@ -771,6 +810,10 @@ int wd_do_comp_sync(handle_t h_sess, struct wd_comp_req *req)
 		WD_ERR("invalid: req src_len is 0!\n");
 		return -WD_EINVAL;
 	}
+
+	ret = wd_check_stateless_decomp_src(sess, req);
+	if (unlikely(ret))
+		return ret;
 
 	memset(&msg, 0, sizeof(struct wd_comp_msg));
 
@@ -789,16 +832,52 @@ int wd_do_comp_sync(handle_t h_sess, struct wd_comp_req *req)
 	return 0;
 }
 
+/* Prepare one chunk request from the remaining input/output. */
+static void wd_comp_sync2_prepare(struct wd_comp_req *req,
+				  struct wd_comp_req *strm_req,
+				  __u32 total_avail_in,
+				  __u32 total_avail_out)
+{
+	__u32 chunk = STREAM_CHUNK;
+
+	strm_req->src_len = total_avail_in > chunk ? chunk : total_avail_in;
+	strm_req->dst_len = total_avail_out > chunk ? chunk : total_avail_out;
+	if (req->op_type == WD_DIR_COMPRESS && total_avail_in <= chunk)
+		strm_req->last = 1;
+}
+
+/*
+ * Consume a chunk that held only wrapper-header bytes (EAGAIN with
+ * stream_pos still NEW). Returns true when the chunk was consumed.
+ */
+static bool wd_comp_sync2_hdr_only(struct wd_comp_sess *sess,
+				   struct wd_comp_req *strm_req,
+				   __u32 *total_avail_in, __u32 *consumed)
+{
+	if (strm_req->status != WD_EAGAIN ||
+	    sess->stream_pos != WD_COMP_STREAM_NEW)
+		return false;
+
+	strm_req->src += strm_req->src_len;
+	*total_avail_in -= strm_req->src_len;
+	*consumed += strm_req->src_len;
+
+	return true;
+}
+
+static int wd_do_comp_strm_internal(handle_t h_sess, struct wd_comp_req *req,
+				    bool allow_zero_dst, bool allow_zero_src);
+
 int wd_do_comp_sync2(handle_t h_sess, struct wd_comp_req *req)
 {
 	struct wd_comp_sess *sess = (struct wd_comp_sess *)h_sess;
 	struct wd_comp_req strm_req;
-	__u32 chunk = STREAM_CHUNK;
-	__u32 total_avail_in;
 	__u32 total_avail_out;
+	__u32 total_avail_in;
+	__u32 consumed = 0;
 	int ret;
 
-	ret = wd_comp_check_params(sess, req, CTX_MODE_SYNC);
+	ret = wd_comp_check_params(sess, req, CTX_MODE_SYNC, false);
 	if (unlikely(ret))
 		return ret;
 
@@ -814,41 +893,43 @@ int wd_do_comp_sync2(handle_t h_sess, struct wd_comp_req *req)
 	req->dst_len = 0;
 	strm_req.last = 0;
 
-	do {
-		strm_req.src_len = total_avail_in > chunk ? chunk :
-				   total_avail_in;
-		strm_req.dst_len = total_avail_out > chunk ? chunk :
-				   total_avail_out;
-		if (req->op_type == WD_DIR_COMPRESS) {
-			/* find the last chunk to compress */
-			if (total_avail_in <= chunk)
-				strm_req.last = 1;
-		}
-
-		ret = wd_do_comp_strm(h_sess, &strm_req);
+	for (;;) {
+		wd_comp_sync2_prepare(req, &strm_req, total_avail_in,
+				      total_avail_out);
+		ret = wd_do_comp_strm_internal(h_sess, &strm_req, false, true);
 		if (unlikely(ret < 0 || strm_req.status == WD_IN_EPARA)) {
 			req->status = strm_req.status;
 			if (!ret)
 				ret = -WD_EINVAL;
 
-			WD_ERR("wd comp, invalid or incomplete data! ret = %d, status = %u!\n",
+			WD_ERR("wd comp failed: ret = %d, status = %u!\n",
 			       ret, strm_req.status);
 			return ret;
+		}
+
+		/* Header-only chunk: consume it and keep processing. */
+		if (wd_comp_sync2_hdr_only(sess, &strm_req, &total_avail_in,
+					   &consumed)) {
+			if (!total_avail_in) {
+				req->status = WD_EAGAIN;
+				req->src_len = consumed;
+				return 0;
+			}
+			continue;
 		}
 
 		req->dst_len += strm_req.dst_len;
 		strm_req.dst += strm_req.dst_len;
 		total_avail_out -= strm_req.dst_len;
-
 		strm_req.src += strm_req.src_len;
 		total_avail_in -= strm_req.src_len;
+		consumed += strm_req.src_len;
 
-		/*
-		 * When a stream request end, 'stream_pos' will be reset as
-		 * 'WD_COMP_STREAM_NEW' in wd_do_comp_strm.
-		 */
-	} while (sess->stream_pos != WD_COMP_STREAM_NEW);
+		if (sess->stream_pos == WD_COMP_STREAM_NEW)
+			break;
+	}
 
+	req->src_len = consumed;
 	req->status = 0;
 
 	return 0;
@@ -862,18 +943,61 @@ static void wd_do_comp_strm_end_check(struct wd_comp_sess *sess,
 	    req->src_len == src_len && req->status == WD_SUCCESS)
 		sess->stream_pos = WD_COMP_STREAM_NEW;
 	else if (req->op_type == WD_DIR_DECOMPRESS &&
-		 req->status == WD_STREAM_END)
+		 req->status == WD_STREAM_END) {
 		sess->stream_pos = WD_COMP_STREAM_NEW;
+		sess->hdr.flush_pending = false;
+		sess->hdr.stripped = false;
+		sess->hdr.cache_len = 0;
+		memset(&sess->hdr.scan, 0, sizeof(sess->hdr.scan));
+	}
 }
 
-int wd_do_comp_strm(handle_t h_sess, struct wd_comp_req *req)
+/*
+ * Strip the wrapper header on the first decompress packet so the driver
+ * receives raw deflate. Returns 1 when the caller should return 0 with
+ * EAGAIN, 0 to continue, or a negative error code.
+ */
+static int wd_comp_strm_strip_hdr(struct wd_comp_sess *sess,
+				  struct wd_comp_req *req, __u32 *skip)
+{
+	int ret;
+
+	if (sess->stream_pos != WD_COMP_STREAM_NEW || sess->hdr.stripped ||
+	    req->op_type != WD_DIR_DECOMPRESS ||
+	    (sess->alg_type != WD_ZLIB && sess->alg_type != WD_GZIP))
+		return 0;
+
+	ret = parse_comp_hdr(sess->alg_type, &sess->hdr, req->src,
+			     req->src_len);
+	if (ret < 0 && ret != -WD_EAGAIN)
+		return ret;
+	if (ret == -WD_EAGAIN) {
+		req->dst_len = 0;
+		req->status = WD_EAGAIN;
+		return 1;
+	}
+
+	*skip = (__u32)ret;
+	if (*skip >= req->src_len) {
+		sess->hdr.stripped = true;
+		req->src_len = *skip;
+		req->dst_len = 0;
+		req->status = WD_EAGAIN;
+		return 1;
+	}
+
+	return 0;
+}
+
+static int wd_do_comp_strm_internal(handle_t h_sess, struct wd_comp_req *req,
+				    bool allow_zero_dst, bool allow_zero_src)
 {
 	struct wd_comp_sess *sess = (struct wd_comp_sess *)h_sess;
 	struct wd_comp_msg msg = {0};
-	__u32 src_len;
+	__u32 src_len, skip = 0;
 	int ret;
 
-	ret = wd_comp_check_params(sess, req, CTX_MODE_SYNC);
+	ret = wd_comp_check_params(sess, req, CTX_MODE_SYNC, allow_zero_dst);
 	if (unlikely(ret))
 		return ret;
 
@@ -881,6 +1005,51 @@ int wd_do_comp_strm(handle_t h_sess, struct wd_comp_req *req)
 		WD_ERR("invalid: data_fmt is %u!\n", req->data_fmt);
 		return -WD_EINVAL;
 	}
+
+	/*
+	 * gzip/zlib decompression does not accept a 0-length packet in any
+	 * position (first/middle/tail). A 0-length call is only allowed to
+	 * continue draining output the library already holds (flush_pending).
+	 */
+	if (unlikely(!req->src_len) && !allow_zero_src &&
+	    req->op_type == WD_DIR_DECOMPRESS &&
+	    (sess->alg_type == WD_ZLIB || sess->alg_type == WD_GZIP) &&
+	    !sess->hdr.flush_pending) {
+		WD_ERR("invalid: gzip/zlib decompress src_len is 0!\n");
+
+		return -WD_EINVAL;
+	}
+
+	ret = wd_comp_strm_strip_hdr(sess, req, &skip);
+	if (ret < 0)
+		return ret;
+	if (ret)
+		return 0;
+
+	/*
+	 * No output space: only the wrapper header can be consumed. Report the
+	 * header bytes as consumed so the caller makes progress, matching zlib
+	 * inflate semantics. Mark it stripped so later calls skip it.
+	 */
+	if (unlikely(!req->dst_len) && allow_zero_dst) {
+		if (skip) {
+			sess->hdr.stripped = true;
+			req->src_len = skip;
+		} else {
+			req->src_len = 0;
+		}
+		req->status = WD_EAGAIN;
+
+		return 0;
+	}
+
+	/*
+	 * Only a request that reaches the driver starts fresh input and
+	 * invalidates the drain allowance. The early returns above leave the
+	 * driver state untouched, so they must keep flush_pending as is.
+	 */
+	if (req->src_len)
+		sess->hdr.flush_pending = false;
 
 	fill_comp_msg(sess, &msg, req);
 	msg.stream_pos = sess->stream_pos;
@@ -891,12 +1060,17 @@ int wd_do_comp_strm(handle_t h_sess, struct wd_comp_req *req)
 	msg.req.last = req->last;
 	msg.stream_mode = WD_COMP_STATEFUL;
 
+	if (skip) {
+		msg.req.src += skip;
+		msg.req.src_len -= skip;
+	}
+
 	src_len = req->src_len;
 	ret = wd_comp_sync_job(sess, req, &msg);
 	if (unlikely(ret))
 		return ret;
 
-	req->src_len = msg.in_cons;
+	req->src_len = msg.in_cons + skip;
 	req->dst_len = msg.produced;
 	req->status = msg.req.status;
 	sess->isize = msg.isize;
@@ -904,9 +1078,41 @@ int wd_do_comp_strm(handle_t h_sess, struct wd_comp_req *req)
 
 	sess->stream_pos = WD_COMP_STREAM_OLD;
 
+	/*
+	 * A 0-length call is only meaningful when the driver still holds
+	 * output that can be drained without new input. Remember that state
+	 * so such a continuation is not rejected as an empty packet.
+	 */
+	if (!allow_zero_src)
+		sess->hdr.flush_pending = msg.out_pending;
+
 	wd_do_comp_strm_end_check(sess, req, src_len);
 
 	return 0;
+}
+
+int wd_do_comp_strm(handle_t h_sess, struct wd_comp_req *req)
+{
+	return wd_do_comp_strm_internal(h_sess, req, false, false);
+}
+
+/*
+ * Internal entry for the zlib wrapper only: a zero output buffer is legal for
+ * gzip/zlib inflate, because the wrapper header can still be consumed, which
+ * matches zlib inflate semantics. The public wd_do_comp_strm() keeps rejecting
+ * dst_len == 0 as an invalid request.
+ */
+int wd_do_comp_strm_wrapper(handle_t h_sess, struct wd_comp_req *req)
+{
+	struct wd_comp_sess *sess = (struct wd_comp_sess *)h_sess;
+	bool allow_zero_dst;
+
+	allow_zero_dst = sess && req &&
+			 req->op_type == WD_DIR_DECOMPRESS &&
+			 (sess->alg_type == WD_ZLIB ||
+			  sess->alg_type == WD_GZIP);
+
+	return wd_do_comp_strm_internal(h_sess, req, allow_zero_dst, false);
 }
 
 int wd_do_comp_async(handle_t h_sess, struct wd_comp_req *req)
@@ -919,7 +1125,7 @@ int wd_do_comp_async(handle_t h_sess, struct wd_comp_req *req)
 	int tag, ret;
 	__u32 idx;
 
-	ret = wd_comp_check_params(sess, req, CTX_MODE_ASYNC);
+	ret = wd_comp_check_params(sess, req, CTX_MODE_ASYNC, false);
 	if (unlikely(ret))
 		return ret;
 
@@ -927,6 +1133,10 @@ int wd_do_comp_async(handle_t h_sess, struct wd_comp_req *req)
 		WD_ERR("invalid: req src_len is 0!\n");
 		return -WD_EINVAL;
 	}
+
+	ret = wd_check_stateless_decomp_src(sess, req);
+	if (unlikely(ret))
+		return ret;
 
 	idx = wd_comp_setting.sched.pick_next_ctx(h_sched_ctx,
 						  sess->sched_key,
