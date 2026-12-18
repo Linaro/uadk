@@ -1,3 +1,24 @@
+# UADK Release v2.12 December 2026
+
+## Features:
+- Framework: Add new algorithm driver registration framework and core support for heterogeneous scheduling, with common driver layer for unified queue alloc/free; adapt cipher, aead, asymmetric crypto, compression, digest, UDMA, and DAE modules to the new framework
+- Scheduler: Rewrite scheduler with scheduling domain solution using hash buckets and segment linked lists; bind sync/async ctx to same device under SCHED_POLICY_DEV, simplify ctx alloc to non-interleaved whole-group, and balance ctx allocation across devices by available contexts
+- Hardware: Unify cipher/digest/aead BD3 fill and parse paths for V3+ hardware
+- DAE: Support hashjoin timeout mechanism for large batch data
+- Init: Add WD_INIT2_MAX_RETRY limit for init2
+- Build: Add debug configure option for full stack traces
+- Tooling: Adapt uadk_tool to new registration framework
+
+## Fixes:
+- Asymmetric Crypto: Fix X448 clamping out-of-bounds (uadk and uadk/v1), big-number sign compare with non-ARM HWCAP fallbacks, alloc/free pairing in rsa session key error path, and optimize sm2_xor word-wise and sm2_kdf with stack buffer
+- SEC: Fix digest BD3 stream mode issue, check CE digest/cipher result before get_sqe, and fix CCM algorithm long packet failure in uadk/v1
+- ZIP: Fix gzip/zlib stream header parsing and bounds, ZIP stream EAGAIN return and LZ4 input limit, read_bits return value check in huffman block check (uadk and uadk/v1), and ctx no-crc hint overriding ZIP SQE status in uadk/v1
+- DAE: Fix incorrect alg type in dae/udma get_usage
+- Memory: Fix message pool pollution, memory leak, SGL/DMA resource leak, missing NULL checks, buffer overflow and out-of-bounds access, lock init failure detection, return values overwritten by sqe queue call, uninitialized wd_sched_params, and ctx num parsing overflow
+- Build: Fix LIBADD system library dependencies for all libraries, -Wmaybe-uninitialized and -Wsign-compare warnings
+- uadk_tool: Fix segfault in digest/aead init1 from uninitialized wd_sched
+- Code Quality: Fix type casts, atomic access and naming style, remove redundant code and unused variables, and modify error logging to debug level in file path check (uadk/v1)
+
 # UADK Release v2.11 June 2026
 
 ## Features:
